@@ -28,6 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -656,6 +657,14 @@ class RegistryWireMockTest {
         WireMock wireMock = wmRuntimeInfo.getWireMock();
         wireMock.register(WireMock.get(WireMock.urlEqualTo("/v2/library/artifact-text-with-confg/tags/list"))
                 .willReturn(WireMock.okJson(JsonUtils.toJson(new Tags("artifact-text", List.of("latest", "0.1.1"))))));
+        wireMock.register(WireMock.get(WireMock.urlEqualTo("/v2/library/artifact-text-with-confg/tags/list?n=1"))
+                .willReturn(WireMock.okJson(JsonUtils.toJson(new Tags("artifact-text", List.of("latest"))))
+                        .withHeader(
+                                "Link",
+                                "</v2/library/artifact-text-with-confg/tags/list?n=1&last=latest>; rel=\"next\"")));
+        wireMock.register(
+                WireMock.get(WireMock.urlEqualTo("/v2/library/artifact-text-with-confg/tags/list?n=1&last=latest"))
+                        .willReturn(WireMock.okJson(JsonUtils.toJson(new Tags("artifact-text", List.of("0.1.1"))))));
 
         TestUtils.withHome(homeDir1, () -> {
             // Don't see insecure flag
@@ -668,15 +677,19 @@ class RegistryWireMockTest {
             assertEquals("latest", tags.get(0));
             assertEquals("0.1.1", tags.get(1));
 
-            // With limit
-            tags = registry.getTags(
-                            ContainerRef.parse("%s/library/artifact-text-with-confg".formatted(registryAsString)),
-                            1,
-                            null)
-                    .tags();
-            assertEquals(2, tags.size());
-            assertEquals("latest", tags.get(0));
-            assertEquals("0.1.1", tags.get(1));
+            // With limit, n and last must be kept when switching to the insecure transport
+            Tags page = registry.getTags(
+                    ContainerRef.parse("%s/library/artifact-text-with-confg".formatted(registryAsString)), 1, null);
+            assertEquals(List.of("latest"), page.tags());
+            assertEquals("latest", page.last());
+            assertEquals(1, page.n());
+
+            page = registry.getTags(
+                    ContainerRef.parse("%s/library/artifact-text-with-confg".formatted(registryAsString)),
+                    1,
+                    page.last());
+            assertEquals(List.of("0.1.1"), page.tags());
+            assertNull(page.last());
         });
     }
 

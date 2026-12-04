@@ -585,10 +585,10 @@ public final class Registry extends OCI<ContainerRef> {
     public Tags getTags(ContainerRef containerRef, int n, @Nullable String last) {
         ContainerRef ref = containerRef.forRegistry(this).checkBlocked(this);
         if (ref.isInsecure(this) && !this.isInsecure()) {
-            return copyForNewTransport(ref.getRegistry(), true).getTags(ref);
+            return copyForNewTransport(ref.getRegistry(), true).getTags(ref, n, last);
         }
         if (!ref.isInsecure(this) && this.isInsecure()) {
-            return copyForNewTransport(ref.getRegistry(), false).getTags(ref);
+            return copyForNewTransport(ref.getRegistry(), false).getTags(ref, n, last);
         }
         URI uri = URI.create("%s://%s".formatted(getScheme(), ref.getTagsPath(this, n, last)));
         HttpClient.ResponseWrapper<String> response = client.get(
