@@ -2106,6 +2106,79 @@ class RegistryWireMockTest {
     }
 
     @Test
+    void shouldFollowRepositoryListPagination(WireMockRuntimeInfo wmRuntimeInfo) {
+
+        // Three pages, the cursor is URL encoded in the Link header like CNCF Distribution does
+        WireMock wireMock = wmRuntimeInfo.getWireMock();
+        wireMock.register(WireMock.get(WireMock.urlEqualTo("/v2/_catalog"))
+                .willReturn(WireMock.okJson(
+                                JsonUtils.toJson(new Repositories(List.of("library/alpine", "library/busybox"))))
+                        .withHeader("Link", "</v2/_catalog?last=library%2Fbusybox&n=2>; rel=\"next\"")));
+        wireMock.register(WireMock.get(WireMock.urlEqualTo("/v2/_catalog?n=2&last=library%2Fbusybox"))
+                .willReturn(
+                        WireMock.okJson(JsonUtils.toJson(new Repositories(List.of("library/nginx", "library/redis"))))
+                                .withHeader("Link", "</v2/_catalog?last=library%2Fredis&n=2>; rel=\"next\"")));
+        wireMock.register(WireMock.get(WireMock.urlEqualTo("/v2/_catalog?n=2&last=library%2Fredis"))
+                .willReturn(WireMock.okJson(JsonUtils.toJson(new Repositories(List.of("library/ubuntu"))))));
+
+        Registry registry = Registry.Builder.builder()
+                .withAuthProvider(authProvider)
+                .withInsecure(true)
+                .withRegistry(wmRuntimeInfo.getHttpBaseUrl().replace("http://", ""))
+                .build();
+
+        assertEquals(
+                List.of("library/alpine", "library/busybox", "library/nginx", "library/redis", "library/ubuntu"),
+                registry.getRepositories().repositories());
+    }
+
+    @Test
+    void shouldFailOnRepositoryListPaginationExceedingMaxPages(WireMockRuntimeInfo wmRuntimeInfo) {
+
+        WireMock wireMock = wmRuntimeInfo.getWireMock();
+        wireMock.register(WireMock.get(WireMock.urlPathEqualTo("/v2/_catalog"))
+                .withQueryParam("last", WireMock.absent())
+                .willReturn(WireMock.okJson(JsonUtils.toJson(new Repositories(List.of("foo"))))
+                        .withHeader("Link", "</v2/_catalog?last=foo>; rel=\"next\"")));
+        wireMock.register(WireMock.get(WireMock.urlPathEqualTo("/v2/_catalog"))
+                .withQueryParam("last", WireMock.matching(".+"))
+                .willReturn(WireMock.okJson(JsonUtils.toJson(new Repositories(List.of("bar"))))
+                        .withHeader("Link", "</v2/_catalog?last=bar>; rel=\"next\"")));
+
+        Registry registry = Registry.Builder.builder()
+                .withAuthProvider(authProvider)
+                .withInsecure(true)
+                .withRegistry(wmRuntimeInfo.getHttpBaseUrl().replace("http://", ""))
+                .withRepositoryListMaxPages(2)
+                .build();
+
+        OrasException exception = assertThrows(OrasException.class, registry::getRepositories);
+        assertTrue(
+                exception.getMessage().contains("Repository listing exceeded 2 pages"),
+                "Unexpected message: " + exception.getMessage());
+    }
+
+    @Test
+    void shouldFailOnInvalidLinkHeaderCursor(WireMockRuntimeInfo wmRuntimeInfo) {
+
+        WireMock wireMock = wmRuntimeInfo.getWireMock();
+        wireMock.register(WireMock.get(WireMock.urlEqualTo("/v2/_catalog"))
+                .willReturn(WireMock.okJson(JsonUtils.toJson(new Repositories(List.of("foo"))))
+                        .withHeader("Link", "</v2/_catalog?last=foo%zz>; rel=\"next\"")));
+
+        Registry registry = Registry.Builder.builder()
+                .withAuthProvider(authProvider)
+                .withInsecure(true)
+                .withRegistry(wmRuntimeInfo.getHttpBaseUrl().replace("http://", ""))
+                .build();
+
+        OrasException exception = assertThrows(OrasException.class, registry::getRepositories);
+        assertTrue(
+                exception.getMessage().contains("Invalid 'last' parameter in Link header"),
+                "Unexpected message: " + exception.getMessage());
+    }
+
+    @Test
     void shouldFailOnTagListPaginationExceedingMaxPages(WireMockRuntimeInfo wmRuntimeInfo) {
 
         // Returns one tag and a Link header pointing back to the same URL (self-referential)
