@@ -159,6 +159,8 @@ Referrers referrers = registry.getReferrers(
         ref.withDigest(manifest.getDescriptor().getDigest()), null);
 ```
 
+Some registries, like GHCR, don't implement the Referrers API. They don't return the `OCI-Subject` header when a manifest or index with a `subject` is pushed. The SDK then falls back to the [referrers tag schema](https://github.com/opencontainers/distribution-spec/blob/main/spec.md#referrers-tag-schema): it adds the pushed manifest to the image index tagged `<alg>-<subject digest>` (for example `sha256-4413...`), which `getReferrers` reads on those registries. That index is read, updated and pushed back without locking, so concurrent pushes of referrers for the same subject can overwrite each other.
+
 ### Build a manifest from individual blobs
 
 When `pushArtifact` is too high-level, push the blobs and config yourself and assemble the manifest:

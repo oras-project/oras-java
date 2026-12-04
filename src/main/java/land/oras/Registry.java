@@ -772,12 +772,15 @@ public final class Registry extends OCI<ContainerRef> {
                 authProvider);
         logResponse(response);
         handleError(response);
-        if (manifest.getSubject() != null) {
-            // https://github.com/opencontainers/distribution-spec/blob/main/spec.md#pushing-manifests-with-subject
-            if (!response.headers().containsKey(Const.OCI_SUBJECT_HEADER.toLowerCase())) {
-                throw new OrasException(
-                        "Subject was set on manifest but not OCI subject header was returned. Legacy flow not implemented");
-            }
+        if (manifest.getSubject() != null && !response.headers().containsKey(Const.OCI_SUBJECT_HEADER.toLowerCase())) {
+            Map<String, String> manifestAnnotations = manifest.getAnnotations();
+            ManifestDescriptor referrer = ManifestDescriptor.of(
+                            Const.DEFAULT_MANIFEST_MEDIA_TYPE,
+                            ref.getAlgorithm().digest(manifestData),
+                            manifestData.length)
+                    .withArtifactType(manifest.getArtifactType().getMediaType())
+                    .withAnnotations(manifestAnnotations.isEmpty() ? null : manifestAnnotations);
+            addReferrerToFallbackTag(ref, manifest.getSubject(), referrer);
         }
         return getManifest(ref);
     }
@@ -814,7 +817,59 @@ public final class Registry extends OCI<ContainerRef> {
                 authProvider);
         logResponse(response);
         handleError(response);
+        if (index.getSubject() != null && !response.headers().containsKey(Const.OCI_SUBJECT_HEADER.toLowerCase())) {
+            ManifestDescriptor referrer = ManifestDescriptor.of(
+                            Const.DEFAULT_INDEX_MEDIA_TYPE, ref.getAlgorithm().digest(indexData), indexData.length)
+                    .withArtifactType(index.getArtifactTypeAsString())
+                    .withAnnotations(index.getAnnotations());
+            addReferrerToFallbackTag(ref, index.getSubject(), referrer);
+        }
         return getIndex(ref);
+    }
+
+    /**
+     * Add a referrer to the index tagged with the referrers tag schema of its subject. Used when the registry
+     * did not return the {@code OCI-Subject} header on push, meaning it does not implement the Referrers API.
+     * See <a href="https://github.com/opencontainers/distribution-spec/blob/main/spec.md#pushing-manifests-with-subject">Pushing Manifests with Subject</a>
+     * @param ref The resolved reference the referrer was pushed to
+     * @param subject The subject of the referrer
+     * @param referrer The descriptor of the pushed referrer
+     */
+    private void addReferrerToFallbackTag(ContainerRef ref, Subject subject, ManifestDescriptor referrer) {
+        ContainerRef fallbackRef = ref.withDigest(subject.getDigest()).withReferrersFallbackTag();
+        LOG.debug(
+                "Registry did not return the {} header, adding referrer {} to tag {}",
+                Const.OCI_SUBJECT_HEADER,
+                referrer.getDigest(),
+                fallbackRef.getTag());
+        URI uri = URI.create("%s://%s".formatted(getScheme(), fallbackRef.getManifestsPath(this)));
+        HttpClient.ResponseWrapper<String> response = client.get(
+                uri, Map.of(Const.ACCEPT_HEADER, Const.DEFAULT_INDEX_MEDIA_TYPE), Scopes.of(fallbackRef), authProvider);
+        logResponse(response);
+        List<ManifestDescriptor> referrers = new ArrayList<>();
+        if (response.statusCode() != 404) {
+            handleError(response);
+            String contentType = response.headers().get(Const.CONTENT_TYPE_HEADER.toLowerCase());
+            if (contentType == null || !isIndexMediaType(contentType)) {
+                throw new OrasException("Cannot add referrer %s: tag %s is not an image index but %s"
+                        .formatted(referrer.getDigest(), fallbackRef.getTag(), contentType));
+            }
+            referrers.addAll(Index.fromJson(response.response()).getManifests());
+        }
+        if (referrers.stream().anyMatch(existing -> existing.getDigest().equals(referrer.getDigest()))) {
+            LOG.debug("Referrer {} already listed in tag {}", referrer.getDigest(), fallbackRef.getTag());
+            return;
+        }
+        referrers.add(referrer);
+        byte[] indexData = Index.fromManifests(referrers).toJson().getBytes(StandardCharsets.UTF_8);
+        HttpClient.ResponseWrapper<String> pushResponse = client.put(
+                uri,
+                indexData,
+                Map.of(Const.CONTENT_TYPE_HEADER, Const.DEFAULT_INDEX_MEDIA_TYPE),
+                Scopes.of(fallbackRef),
+                authProvider);
+        logResponse(pushResponse);
+        handleError(pushResponse);
     }
 
     /**
