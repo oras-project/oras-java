@@ -634,6 +634,7 @@ public final class Registry extends OCI<ContainerRef> {
             allRepositories.addAll(JsonUtils.fromJson(nextResponse.response(), Repositories.class)
                     .repositories());
             last = getLastParamFromLink(nextResponse);
+            n = getNParamFromLink(nextResponse);
         }
         return new Repositories(allRepositories);
     }
@@ -1886,7 +1887,12 @@ public final class Registry extends OCI<ContainerRef> {
     private @Nullable Integer getNParamFromLink(HttpClient.ResponseWrapper<String> response) {
         Optional<String> n = getParamFromLink(response, Const.QUERY_PARAM_N);
         if (n.isPresent()) {
-            return Integer.parseInt(n.get());
+            try {
+                return Integer.parseInt(n.get());
+            } catch (NumberFormatException e) {
+                throw new OrasException("Invalid '%s' parameter in Link header: %s"
+                        .formatted(Const.QUERY_PARAM_N, response.headers().get(Const.LINK_HEADER.toLowerCase())));
+            }
         }
         return null;
     }

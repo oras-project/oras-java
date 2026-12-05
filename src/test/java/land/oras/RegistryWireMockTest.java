@@ -2108,7 +2108,8 @@ class RegistryWireMockTest {
     @Test
     void shouldFollowRepositoryListPagination(WireMockRuntimeInfo wmRuntimeInfo) {
 
-        // Three pages, the cursor is URL encoded in the Link header like CNCF Distribution does
+        // Four pages, the cursor is URL encoded in the Link header like CNCF Distribution does. The page size is
+        // taken from each Link header: the second one changes it and the third one omits it
         WireMock wireMock = wmRuntimeInfo.getWireMock();
         wireMock.register(WireMock.get(WireMock.urlEqualTo("/v2/_catalog"))
                 .willReturn(WireMock.okJson(
@@ -2117,9 +2118,13 @@ class RegistryWireMockTest {
         wireMock.register(WireMock.get(WireMock.urlEqualTo("/v2/_catalog?n=2&last=library%2Fbusybox"))
                 .willReturn(
                         WireMock.okJson(JsonUtils.toJson(new Repositories(List.of("library/nginx", "library/redis"))))
-                                .withHeader("Link", "</v2/_catalog?last=library%2Fredis&n=2>; rel=\"next\"")));
-        wireMock.register(WireMock.get(WireMock.urlEqualTo("/v2/_catalog?n=2&last=library%2Fredis"))
-                .willReturn(WireMock.okJson(JsonUtils.toJson(new Repositories(List.of("library/ubuntu"))))));
+                                .withHeader("Link", "</v2/_catalog?last=library%2Fredis&n=3>; rel=\"next\"")));
+        wireMock.register(WireMock.get(WireMock.urlEqualTo("/v2/_catalog?n=3&last=library%2Fredis"))
+                .willReturn(WireMock.okJson(JsonUtils.toJson(
+                                new Repositories(List.of("library/traefik", "library/ubuntu", "library/vault"))))
+                        .withHeader("Link", "</v2/_catalog?last=library%2Fvault>; rel=\"next\"")));
+        wireMock.register(WireMock.get(WireMock.urlEqualTo("/v2/_catalog?last=library%2Fvault"))
+                .willReturn(WireMock.okJson(JsonUtils.toJson(new Repositories(List.of("library/zookeeper"))))));
 
         Registry registry = Registry.Builder.builder()
                 .withAuthProvider(authProvider)
@@ -2128,7 +2133,15 @@ class RegistryWireMockTest {
                 .build();
 
         assertEquals(
-                List.of("library/alpine", "library/busybox", "library/nginx", "library/redis", "library/ubuntu"),
+                List.of(
+                        "library/alpine",
+                        "library/busybox",
+                        "library/nginx",
+                        "library/redis",
+                        "library/traefik",
+                        "library/ubuntu",
+                        "library/vault",
+                        "library/zookeeper"),
                 registry.getRepositories().repositories());
     }
 
@@ -2176,6 +2189,25 @@ class RegistryWireMockTest {
         assertTrue(
                 exception.getMessage().contains("Invalid 'last' parameter in Link header"),
                 "Unexpected message: " + exception.getMessage());
+    }
+
+    @Test
+    void shouldFailOnInvalidLinkHeaderPageSize(WireMockRuntimeInfo wmRuntimeInfo) {
+
+        String linkHeader = "</v2/_catalog?last=foo&n=abc>; rel=\"next\"";
+        WireMock wireMock = wmRuntimeInfo.getWireMock();
+        wireMock.register(WireMock.get(WireMock.urlEqualTo("/v2/_catalog"))
+                .willReturn(WireMock.okJson(JsonUtils.toJson(new Repositories(List.of("foo"))))
+                        .withHeader("Link", linkHeader)));
+
+        Registry registry = Registry.Builder.builder()
+                .withAuthProvider(authProvider)
+                .withInsecure(true)
+                .withRegistry(wmRuntimeInfo.getHttpBaseUrl().replace("http://", ""))
+                .build();
+
+        OrasException exception = assertThrows(OrasException.class, registry::getRepositories);
+        assertEquals("Invalid 'n' parameter in Link header: " + linkHeader, exception.getMessage());
     }
 
     @Test
