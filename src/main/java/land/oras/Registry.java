@@ -836,7 +836,8 @@ public final class Registry extends OCI<ContainerRef> {
      * @param referrer The descriptor of the pushed referrer
      */
     private void addReferrerToFallbackTag(ContainerRef ref, Subject subject, ManifestDescriptor referrer) {
-        ContainerRef fallbackRef = ref.withDigest(subject.getDigest()).withReferrersFallbackTag();
+        ContainerRef subjectRef = ref.withDigest(subject.getDigest());
+        ContainerRef fallbackRef = subjectRef.withReferrersFallbackTag();
         LOG.debug(
                 "Registry did not return the {} header, adding referrer {} to tag {}",
                 Const.OCI_SUBJECT_HEADER,
@@ -846,22 +847,18 @@ public final class Registry extends OCI<ContainerRef> {
         HttpClient.ResponseWrapper<String> response = client.get(
                 uri, Map.of(Const.ACCEPT_HEADER, Const.DEFAULT_INDEX_MEDIA_TYPE), Scopes.of(fallbackRef), authProvider);
         logResponse(response);
-        List<ManifestDescriptor> referrers = new ArrayList<>();
+        Index referrersIndex = Index.fromManifests(List.of());
         if (response.statusCode() != 404) {
             handleError(response);
-            String contentType = response.headers().get(Const.CONTENT_TYPE_HEADER.toLowerCase());
-            if (contentType == null || !isIndexMediaType(contentType)) {
-                throw new OrasException("Cannot add referrer %s: tag %s is not an image index but %s"
-                        .formatted(referrer.getDigest(), fallbackRef.getTag(), contentType));
-            }
-            referrers.addAll(Index.fromJson(response.response()).getManifests());
+            referrersIndex = parseReferrersIndex(subjectRef, fallbackRef, response);
         }
+        List<ManifestDescriptor> referrers = new ArrayList<>(referrersIndex.getManifests());
         if (referrers.stream().anyMatch(existing -> existing.getDigest().equals(referrer.getDigest()))) {
             LOG.debug("Referrer {} already listed in tag {}", referrer.getDigest(), fallbackRef.getTag());
             return;
         }
         referrers.add(referrer);
-        byte[] indexData = Index.fromManifests(referrers).toJson().getBytes(StandardCharsets.UTF_8);
+        byte[] indexData = referrersIndex.withManifests(referrers).toJson().getBytes(StandardCharsets.UTF_8);
         HttpClient.ResponseWrapper<String> pushResponse = client.put(
                 uri,
                 indexData,
@@ -870,6 +867,46 @@ public final class Registry extends OCI<ContainerRef> {
                 authProvider);
         logResponse(pushResponse);
         handleError(pushResponse);
+    }
+
+    /**
+     * Parse the content of the referrers tag of a subject before updating it. The tag name is only derived from the
+     * subject digest, so it can also hold an unrelated manifest or index, or even the subject itself. The content is
+     * only accepted if it matches what the Referrers API would return: an OCI image index that is not the subject,
+     * has no subject of its own, and whose descriptors all have an {@code artifactType}, which only index descriptors
+     * may omit.
+     * @param subjectRef The reference to the subject, with its digest
+     * @param fallbackRef The reference to the referrers tag of the subject
+     * @param response The response of the referrers tag fetch
+     * @return The referrers index
+     */
+    private Index parseReferrersIndex(
+            ContainerRef subjectRef, ContainerRef fallbackRef, HttpClient.ResponseWrapper<String> response) {
+        String tag = fallbackRef.getTag();
+        String contentType = response.headers().get(Const.CONTENT_TYPE_HEADER.toLowerCase());
+        if (!Const.DEFAULT_INDEX_MEDIA_TYPE.equals(contentType)) {
+            throw new OrasException("Referrers tag %s is not an OCI image index but %s".formatted(tag, contentType));
+        }
+        String json = response.response();
+        String digest = subjectRef.getAlgorithm().digest(json.getBytes(StandardCharsets.UTF_8));
+        if (digest.equals(subjectRef.getDigest())) {
+            throw new OrasException("Referrers tag %s points to the subject %s itself".formatted(tag, digest));
+        }
+        Index index = Index.fromJson(json);
+        if (index.getManifests() == null) {
+            throw new OrasException("Referrers tag %s is not a referrers list: index has no manifests".formatted(tag));
+        }
+        if (index.getSubject() != null) {
+            throw new OrasException("Referrers tag %s is not a referrers list: index has a subject".formatted(tag));
+        }
+        for (ManifestDescriptor descriptor : index.getManifests()) {
+            if (descriptor.getArtifactType() == null
+                    && !Const.DEFAULT_INDEX_MEDIA_TYPE.equals(descriptor.getMediaType())) {
+                throw new OrasException("Referrers tag %s is not a referrers list: %s has no artifactType"
+                        .formatted(tag, descriptor.getDigest()));
+            }
+        }
+        return index;
     }
 
     /**
