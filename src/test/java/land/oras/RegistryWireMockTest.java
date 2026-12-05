@@ -2801,6 +2801,75 @@ class RegistryWireMockTest {
     }
 
     @Test
+    void shouldFailWhenReferrersTagIndexHasManifestMediaType(WireMockRuntimeInfo wmRuntimeInfo) {
+        // The registry returns an index content type, but the body declares an image manifest
+        assertReferrersTagNotUpdated(
+                wmRuntimeInfo,
+                REFERRERS_SUBJECT_DIGEST,
+                Const.DEFAULT_INDEX_MEDIA_TYPE,
+                """
+                {"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","manifests":[]}""",
+                "is not an OCI image index: schemaVersion 2, mediaType application/vnd.oci.image.manifest.v1+json");
+    }
+
+    @Test
+    void shouldFailWhenReferrersTagIndexHasNoMediaType(WireMockRuntimeInfo wmRuntimeInfo) {
+        assertReferrersTagNotUpdated(
+                wmRuntimeInfo,
+                REFERRERS_SUBJECT_DIGEST,
+                Const.DEFAULT_INDEX_MEDIA_TYPE,
+                """
+                {"schemaVersion":2,"manifests":[]}""",
+                "is not an OCI image index: schemaVersion 2, mediaType null");
+    }
+
+    @Test
+    void shouldFailWhenReferrersTagIndexHasUnsupportedSchemaVersion(WireMockRuntimeInfo wmRuntimeInfo) {
+        assertReferrersTagNotUpdated(
+                wmRuntimeInfo,
+                REFERRERS_SUBJECT_DIGEST,
+                Const.DEFAULT_INDEX_MEDIA_TYPE,
+                """
+                {"schemaVersion":1,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[]}""",
+                "is not an OCI image index: schemaVersion 1");
+    }
+
+    @Test
+    void shouldFailWhenReferrersTagListsDescriptorWithoutDigest(WireMockRuntimeInfo wmRuntimeInfo) {
+        assertReferrersTagNotUpdated(
+                wmRuntimeInfo,
+                REFERRERS_SUBJECT_DIGEST,
+                Const.DEFAULT_INDEX_MEDIA_TYPE,
+                """
+                {"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":\
+                [{"mediaType":"application/vnd.oci.image.index.v1+json","size":1}]}""",
+                "a descriptor has no mediaType or digest");
+    }
+
+    @Test
+    void shouldFailWhenReferrersTagListsDescriptorWithoutMediaType(WireMockRuntimeInfo wmRuntimeInfo) {
+        assertReferrersTagNotUpdated(
+                wmRuntimeInfo,
+                REFERRERS_SUBJECT_DIGEST,
+                Const.DEFAULT_INDEX_MEDIA_TYPE,
+                """
+                {"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":\
+                [{"artifactType":"application/vnd.other+json",\
+                "digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","size":1}]}""",
+                "a descriptor has no mediaType or digest");
+    }
+
+    @Test
+    void shouldFailWhenReferrersTagIsNotJson(WireMockRuntimeInfo wmRuntimeInfo) {
+        assertReferrersTagNotUpdated(
+                wmRuntimeInfo,
+                REFERRERS_SUBJECT_DIGEST,
+                Const.DEFAULT_INDEX_MEDIA_TYPE,
+                "{\"schemaVersion\":2,",
+                "Unable to parse JSON string");
+    }
+
+    @Test
     void shouldNotUseReferrersTagWhenRegistryReturnsOciSubjectHeader(WireMockRuntimeInfo wmRuntimeInfo) {
 
         Manifest manifest = Manifest.empty()
@@ -2812,6 +2881,86 @@ class RegistryWireMockTest {
 
         WireMock wireMock = wmRuntimeInfo.getWireMock();
         stubPushedManifest(wireMock, manifestDigest, Const.DEFAULT_MANIFEST_MEDIA_TYPE, manifestJson, true);
+
+        Registry registry = Registry.Builder.builder()
+                .withAuthProvider(authProvider)
+                .withInsecure(true)
+                .build();
+        ContainerRef ref = ContainerRef.parse("%s/library/artifact-text"
+                        .formatted(wmRuntimeInfo.getHttpBaseUrl().replace("http://", "")))
+                .withDigest(manifestDigest);
+
+        registry.pushManifest(ref, manifest);
+
+        wireMock.verifyThat(0, WireMock.getRequestedFor(WireMock.urlPathEqualTo(REFERRERS_FALLBACK_TAG_PATH)));
+        wireMock.verifyThat(0, WireMock.putRequestedFor(WireMock.urlPathEqualTo(REFERRERS_FALLBACK_TAG_PATH)));
+    }
+
+    @Test
+    void shouldDescribePushedJsonWhenManifestWasModifiedAfterParsing(WireMockRuntimeInfo wmRuntimeInfo) {
+
+        String manifestJson = Manifest.empty()
+                .withArtifactType(ArtifactType.from("application/vnd.example.signature"))
+                .withAnnotations(Map.of("foo", "bar"))
+                .withSubject(Subject.of(Const.DEFAULT_MANIFEST_MEDIA_TYPE, REFERRERS_SUBJECT_DIGEST, 2))
+                .toJson();
+        byte[] manifestBytes = manifestJson.getBytes(StandardCharsets.UTF_8);
+        String manifestDigest = SupportedAlgorithm.SHA256.digest(manifestBytes);
+        String otherSubjectDigest = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+        // The modified copies keep the original JSON, which is what gets pushed
+        Manifest manifest = Manifest.fromJson(manifestJson)
+                .withArtifactType(ArtifactType.from("application/vnd.example.other"))
+                .withAnnotations(Map.of("other", "value"))
+                .withSubject(Subject.of(Const.DEFAULT_MANIFEST_MEDIA_TYPE, otherSubjectDigest, 2));
+
+        WireMock wireMock = wmRuntimeInfo.getWireMock();
+        stubPushedManifest(wireMock, manifestDigest, Const.DEFAULT_MANIFEST_MEDIA_TYPE, manifestJson, false);
+        wireMock.register(WireMock.get(WireMock.urlPathEqualTo(REFERRERS_FALLBACK_TAG_PATH))
+                .willReturn(WireMock.notFound()));
+        wireMock.register(WireMock.put(WireMock.urlPathEqualTo(REFERRERS_FALLBACK_TAG_PATH))
+                .willReturn(WireMock.created()));
+
+        Registry registry = Registry.Builder.builder()
+                .withAuthProvider(authProvider)
+                .withInsecure(true)
+                .build();
+        ContainerRef ref = ContainerRef.parse("%s/library/artifact-text"
+                        .formatted(wmRuntimeInfo.getHttpBaseUrl().replace("http://", "")))
+                .withDigest(manifestDigest);
+
+        registry.pushManifest(ref, manifest);
+
+        wireMock.verifyThat(WireMock.putRequestedFor(
+                        WireMock.urlPathEqualTo("/v2/library/artifact-text/manifests/" + manifestDigest))
+                .withRequestBody(WireMock.equalTo(manifestJson)));
+        String expectedIndex = """
+                {"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":\
+                [{"mediaType":"application/vnd.oci.image.manifest.v1+json",\
+                "artifactType":"application/vnd.example.signature","digest":"%s","size":%d,\
+                "annotations":{"foo":"bar"}}]}""".formatted(manifestDigest, manifestBytes.length);
+        wireMock.verifyThat(WireMock.putRequestedFor(WireMock.urlPathEqualTo(REFERRERS_FALLBACK_TAG_PATH))
+                .withRequestBody(WireMock.equalToJson(expectedIndex)));
+        wireMock.verifyThat(
+                0,
+                WireMock.anyRequestedFor(WireMock.urlPathEqualTo(
+                        "/v2/library/artifact-text/manifests/" + otherSubjectDigest.replace(':', '-'))));
+    }
+
+    @Test
+    void shouldNotUseReferrersTagWhenSubjectIsNotInPushedJson(WireMockRuntimeInfo wmRuntimeInfo) {
+
+        String manifestJson = Manifest.empty()
+                .withArtifactType(ArtifactType.from("application/vnd.example.signature"))
+                .toJson();
+        String manifestDigest = SupportedAlgorithm.SHA256.digest(manifestJson.getBytes(StandardCharsets.UTF_8));
+
+        // The subject is only set on the copy, the pushed JSON has none
+        Manifest manifest = Manifest.fromJson(manifestJson)
+                .withSubject(Subject.of(Const.DEFAULT_MANIFEST_MEDIA_TYPE, REFERRERS_SUBJECT_DIGEST, 2));
+
+        WireMock wireMock = wmRuntimeInfo.getWireMock();
+        stubPushedManifest(wireMock, manifestDigest, Const.DEFAULT_MANIFEST_MEDIA_TYPE, manifestJson, false);
 
         Registry registry = Registry.Builder.builder()
                 .withAuthProvider(authProvider)

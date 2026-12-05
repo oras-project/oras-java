@@ -772,15 +772,19 @@ public final class Registry extends OCI<ContainerRef> {
                 authProvider);
         logResponse(response);
         handleError(response);
-        if (manifest.getSubject() != null && !response.headers().containsKey(Const.OCI_SUBJECT_HEADER.toLowerCase())) {
-            Map<String, String> manifestAnnotations = manifest.getAnnotations();
-            ManifestDescriptor referrer = ManifestDescriptor.of(
-                            Const.DEFAULT_MANIFEST_MEDIA_TYPE,
-                            ref.getAlgorithm().digest(manifestData),
-                            manifestData.length)
-                    .withArtifactType(manifest.getArtifactType().getMediaType())
-                    .withAnnotations(manifestAnnotations.isEmpty() ? null : manifestAnnotations);
-            addReferrerToFallbackTag(ref, manifest.getSubject(), referrer);
+        if (!response.headers().containsKey(Const.OCI_SUBJECT_HEADER.toLowerCase())) {
+            // Describe the pushed bytes: a manifest modified after parsing keeps and pushes its original JSON
+            Manifest pushedManifest = manifest.getJson() != null ? Manifest.fromJson(manifest.getJson()) : manifest;
+            if (pushedManifest.getSubject() != null) {
+                Map<String, String> manifestAnnotations = pushedManifest.getAnnotations();
+                ManifestDescriptor referrer = ManifestDescriptor.of(
+                                Const.DEFAULT_MANIFEST_MEDIA_TYPE,
+                                ref.getAlgorithm().digest(manifestData),
+                                manifestData.length)
+                        .withArtifactType(pushedManifest.getArtifactType().getMediaType())
+                        .withAnnotations(manifestAnnotations.isEmpty() ? null : manifestAnnotations);
+                addReferrerToFallbackTag(ref, pushedManifest.getSubject(), referrer);
+            }
         }
         return getManifest(ref);
     }
@@ -872,9 +876,9 @@ public final class Registry extends OCI<ContainerRef> {
     /**
      * Parse the content of the referrers tag of a subject before updating it. The tag name is only derived from the
      * subject digest, so it can also hold an unrelated manifest or index, or even the subject itself. The content is
-     * only accepted if it matches what the Referrers API would return: an OCI image index that is not the subject,
-     * has no subject of its own, and whose descriptors all have an {@code artifactType}, which only index descriptors
-     * may omit.
+     * only accepted if it matches what the Referrers API would return: an OCI image index with schema version 2 that
+     * is not the subject, has no subject of its own, and whose descriptors all have a media type and a digest, and an
+     * {@code artifactType} unless they describe an index.
      * @param subjectRef The reference to the subject, with its digest
      * @param fallbackRef The reference to the referrers tag of the subject
      * @param response The response of the referrers tag fetch
@@ -893,6 +897,10 @@ public final class Registry extends OCI<ContainerRef> {
             throw new OrasException("Referrers tag %s points to the subject %s itself".formatted(tag, digest));
         }
         Index index = Index.fromJson(json);
+        if (index.getSchemaVersion() != 2 || !Const.DEFAULT_INDEX_MEDIA_TYPE.equals(index.getMediaType())) {
+            throw new OrasException("Referrers tag %s is not an OCI image index: schemaVersion %d, mediaType %s"
+                    .formatted(tag, index.getSchemaVersion(), index.getMediaType()));
+        }
         if (index.getManifests() == null) {
             throw new OrasException("Referrers tag %s is not a referrers list: index has no manifests".formatted(tag));
         }
@@ -900,6 +908,11 @@ public final class Registry extends OCI<ContainerRef> {
             throw new OrasException("Referrers tag %s is not a referrers list: index has a subject".formatted(tag));
         }
         for (ManifestDescriptor descriptor : index.getManifests()) {
+            if (descriptor.getMediaType() == null || descriptor.getDigest() == null) {
+                throw new OrasException(
+                        "Referrers tag %s is not a referrers list: a descriptor has no mediaType or digest"
+                                .formatted(tag));
+            }
             if (descriptor.getArtifactType() == null
                     && !Const.DEFAULT_INDEX_MEDIA_TYPE.equals(descriptor.getMediaType())) {
                 throw new OrasException("Referrers tag %s is not a referrers list: %s has no artifactType"
