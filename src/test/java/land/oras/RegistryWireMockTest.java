@@ -2311,6 +2311,46 @@ class RegistryWireMockTest {
     }
 
     @Test
+    void shouldFollowTagListPaginationWithoutLimit(WireMockRuntimeInfo wmRuntimeInfo) {
+
+        // Three pages of two tags: n is left out of the first request, then taken from the Link header
+        String tagsPath = "/v2/library/artifact-text-paginated/tags/list";
+        WireMock wireMock = wmRuntimeInfo.getWireMock();
+        wireMock.register(WireMock.get(WireMock.urlEqualTo(tagsPath))
+                .willReturn(WireMock.okJson(JsonUtils.toJson(new Tags("artifact-text-paginated", List.of("v1", "v2"))))
+                        .withHeader("Link", "<%s?n=2&last=v2>; rel=\"next\"".formatted(tagsPath))));
+        wireMock.register(WireMock.get(WireMock.urlEqualTo(tagsPath + "?last=v2"))
+                .willReturn(WireMock.okJson(JsonUtils.toJson(new Tags("artifact-text-paginated", List.of("v3", "v4"))))
+                        .withHeader("Link", "<%s?n=2&last=v4>; rel=\"next\"".formatted(tagsPath))));
+        wireMock.register(WireMock.get(WireMock.urlEqualTo(tagsPath + "?n=2&last=v2"))
+                .willReturn(WireMock.okJson(JsonUtils.toJson(new Tags("artifact-text-paginated", List.of("v3", "v4"))))
+                        .withHeader("Link", "<%s?n=2&last=v4>; rel=\"next\"".formatted(tagsPath))));
+        wireMock.register(WireMock.get(WireMock.urlEqualTo(tagsPath + "?n=2&last=v4"))
+                .willReturn(
+                        WireMock.okJson(JsonUtils.toJson(new Tags("artifact-text-paginated", List.of("v5", "v6"))))));
+
+        Registry registry = Registry.Builder.builder()
+                .withAuthProvider(authProvider)
+                .withInsecure(true)
+                .build();
+        ContainerRef ref = ContainerRef.parse("%s/library/artifact-text-paginated"
+                .formatted(wmRuntimeInfo.getHttpBaseUrl().replace("http://", "")));
+
+        // n <= 0 means no limit, so every page is fetched and no continuation is returned
+        Tags tags = registry.getTags(ref, 0, null);
+        assertEquals(List.of("v1", "v2", "v3", "v4", "v5", "v6"), tags.tags());
+        assertNull(tags.last());
+        assertNull(tags.n());
+        assertEquals(tags, registry.getTags(ref));
+
+        // Starting after last
+        tags = registry.getTags(ref, -1, "v2");
+        assertEquals(List.of("v3", "v4", "v5", "v6"), tags.tags());
+        assertNull(tags.last());
+        assertNull(tags.n());
+    }
+
+    @Test
     void shouldFailOnTagListPaginationExceedingMaxPages(WireMockRuntimeInfo wmRuntimeInfo) {
 
         // Returns one tag and a Link header pointing back to the same URL (self-referential)
