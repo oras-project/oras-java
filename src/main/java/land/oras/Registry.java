@@ -777,10 +777,11 @@ public final class Registry extends OCI<ContainerRef> {
             Manifest pushedManifest = manifest.getJson() != null ? Manifest.fromJson(manifest.getJson()) : manifest;
             if (pushedManifest.getSubject() != null) {
                 Map<String, String> manifestAnnotations = pushedManifest.getAnnotations();
+                String mediaType = pushedManifest.getMediaType() != null
+                        ? pushedManifest.getMediaType()
+                        : Const.DEFAULT_MANIFEST_MEDIA_TYPE;
                 ManifestDescriptor referrer = ManifestDescriptor.of(
-                                Const.DEFAULT_MANIFEST_MEDIA_TYPE,
-                                ref.getAlgorithm().digest(manifestData),
-                                manifestData.length)
+                                mediaType, ref.getAlgorithm().digest(manifestData), manifestData.length)
                         .withArtifactType(pushedManifest.getArtifactType().getMediaType())
                         .withAnnotations(manifestAnnotations.isEmpty() ? null : manifestAnnotations);
                 addReferrerToFallbackTag(ref, pushedManifest.getSubject(), referrer);
@@ -822,8 +823,9 @@ public final class Registry extends OCI<ContainerRef> {
         logResponse(response);
         handleError(response);
         if (index.getSubject() != null && !response.headers().containsKey(Const.OCI_SUBJECT_HEADER.toLowerCase())) {
+            String mediaType = index.getMediaType() != null ? index.getMediaType() : Const.DEFAULT_INDEX_MEDIA_TYPE;
             ManifestDescriptor referrer = ManifestDescriptor.of(
-                            Const.DEFAULT_INDEX_MEDIA_TYPE, ref.getAlgorithm().digest(indexData), indexData.length)
+                            mediaType, ref.getAlgorithm().digest(indexData), indexData.length)
                     .withArtifactType(index.getArtifactTypeAsString())
                     .withAnnotations(index.getAnnotations());
             addReferrerToFallbackTag(ref, index.getSubject(), referrer);
@@ -878,7 +880,7 @@ public final class Registry extends OCI<ContainerRef> {
      * subject digest, so it can also hold an unrelated manifest or index, or even the subject itself. The content is
      * only accepted if it matches what the Referrers API would return: an OCI image index with schema version 2 that
      * is not the subject, has no subject of its own, and whose descriptors all have a media type and a digest, and an
-     * {@code artifactType} unless they describe an index.
+     * {@code artifactType} unless they describe an OCI image index or a Docker manifest list.
      * @param subjectRef The reference to the subject, with its digest
      * @param fallbackRef The reference to the referrers tag of the subject
      * @param response The response of the referrers tag fetch
@@ -913,8 +915,7 @@ public final class Registry extends OCI<ContainerRef> {
                         "Referrers tag %s is not a referrers list: a descriptor has no mediaType or digest"
                                 .formatted(tag));
             }
-            if (descriptor.getArtifactType() == null
-                    && !Const.DEFAULT_INDEX_MEDIA_TYPE.equals(descriptor.getMediaType())) {
+            if (descriptor.getArtifactType() == null && !isIndexMediaType(descriptor.getMediaType())) {
                 throw new OrasException("Referrers tag %s is not a referrers list: %s has no artifactType"
                         .formatted(tag, descriptor.getDigest()));
             }
