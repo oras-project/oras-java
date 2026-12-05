@@ -590,7 +590,8 @@ public final class Registry extends OCI<ContainerRef> {
         if (!ref.isInsecure(this) && this.isInsecure()) {
             return copyForNewTransport(ref.getRegistry(), false).getTags(ref, n, last);
         }
-        URI uri = URI.create("%s://%s".formatted(getScheme(), ref.getTagsPath(this, n, last)));
+        // n <= 0 means no limit, so omit it: a registry must answer n=0 with an empty list
+        URI uri = URI.create("%s://%s".formatted(getScheme(), ref.getTagsPath(this, n > 0 ? n : null, last)));
         HttpClient.ResponseWrapper<String> response = client.get(
                 uri, Map.of(Const.ACCEPT_HEADER, Const.DEFAULT_JSON_MEDIA_TYPE), Scopes.of(ref), authProvider);
         logResponse(response);

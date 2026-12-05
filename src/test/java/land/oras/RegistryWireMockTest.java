@@ -50,6 +50,8 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.KeyPair;
+import java.security.cert.X509Certificate;
 import java.time.ZonedDateTime;
 import java.util.HashMap;
 import java.util.List;
@@ -69,6 +71,7 @@ import land.oras.utils.Const;
 import land.oras.utils.ExtractionLimits;
 import land.oras.utils.JsonUtils;
 import land.oras.utils.SupportedAlgorithm;
+import land.oras.utils.TlsUtils;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.apache.commons.compress.compressors.gzip.GzipCompressorOutputStream;
@@ -99,6 +102,9 @@ class RegistryWireMockTest {
 
     @TempDir
     private static Path homeDir4;
+
+    @TempDir
+    private static Path homeDir5;
 
     @Test
     void shouldPassBearerTokenWithExternalRequestedToken(WireMockRuntimeInfo wmRuntimeInfo) {
@@ -690,7 +696,88 @@ class RegistryWireMockTest {
                     page.last());
             assertEquals(List.of("0.1.1"), page.tags());
             assertNull(page.last());
+
+            // n <= 0 means no limit, so n is not sent
+            page = registry.getTags(
+                    ContainerRef.parse("%s/library/artifact-text-with-confg".formatted(registryAsString)), 0, null);
+            assertEquals(List.of("latest", "0.1.1"), page.tags());
         });
+    }
+
+    @Test
+    @ResourceLock(EnvironmentLock.SYSTEM_ENVIRONMENT)
+    void shouldListTagsWithSecureConfig() throws Exception {
+
+        // HTTPS-only server with a certificate signed by a test CA
+        KeyPair caKeyPair = TlsUtils.generateKeyPair();
+        X509Certificate caCert = TlsUtils.generateCaCertificate("test-wiremock-ca", caKeyPair);
+        KeyPair serverKeyPair = TlsUtils.generateKeyPair();
+        X509Certificate serverCert =
+                TlsUtils.generateSignedCertificate("localhost", serverKeyPair, caCert, caKeyPair.getPrivate());
+        Path keyStore = configDir.resolve("wiremock.p12");
+        TlsUtils.writeKeyStore(keyStore, "password", serverKeyPair.getPrivate(), serverCert, caCert);
+        WireMockServer secureServer = new WireMockServer(WireMockConfiguration.options()
+                .httpDisabled(true)
+                .dynamicHttpsPort()
+                .keystorePath(keyStore.toString())
+                .keystoreType("PKCS12")
+                .keystorePassword("password")
+                .keyManagerPassword("password"));
+        secureServer.start();
+
+        try {
+            String registryAsString = "localhost:%d".formatted(secureServer.httpsPort());
+
+            // language=toml
+            String config = """
+                [[registry]]
+                location = "%s"
+                insecure = false
+                """.formatted(registryAsString);
+            TestUtils.createRegistriesConfFile(homeDir5, config);
+
+            String tagsPath = "/v2/library/artifact-text-with-secure-config/tags/list";
+            secureServer.stubFor(WireMock.get(WireMock.urlEqualTo(tagsPath))
+                    .willReturn(
+                            WireMock.okJson(JsonUtils.toJson(new Tags("artifact-text", List.of("latest", "0.1.1"))))));
+            secureServer.stubFor(WireMock.get(WireMock.urlEqualTo(tagsPath + "?n=1"))
+                    .willReturn(WireMock.okJson(JsonUtils.toJson(new Tags("artifact-text", List.of("latest"))))
+                            .withHeader("Link", "<%s?n=1&last=latest>; rel=\"next\"".formatted(tagsPath))));
+            secureServer.stubFor(WireMock.get(WireMock.urlEqualTo(tagsPath + "?n=1&last=latest"))
+                    .willReturn(WireMock.okJson(JsonUtils.toJson(new Tags("artifact-text", List.of("0.1.1"))))));
+            secureServer.stubFor(WireMock.get(WireMock.urlEqualTo(tagsPath + "?last=latest"))
+                    .willReturn(WireMock.okJson(JsonUtils.toJson(new Tags("artifact-text", List.of("0.1.1"))))));
+
+            TestUtils.withHome(homeDir5, () -> {
+                // Insecure registry, but the configuration requires the secure transport
+                Registry registry = Registry.Builder.builder()
+                        .withAuthProvider(authProvider)
+                        .withInsecure(true)
+                        .withCaContent(TlsUtils.toPem(caCert))
+                        .build();
+                ContainerRef ref =
+                        ContainerRef.parse("%s/library/artifact-text-with-secure-config".formatted(registryAsString));
+
+                // n and last must be kept when switching to the secure transport
+                Tags page = registry.getTags(ref, 1, null);
+                assertEquals(List.of("latest"), page.tags());
+                assertEquals("latest", page.last());
+                assertEquals(1, page.n());
+
+                page = registry.getTags(ref, 1, page.last());
+                assertEquals(List.of("0.1.1"), page.tags());
+                assertNull(page.last());
+
+                // n <= 0 means no limit, so n is not sent
+                assertEquals(
+                        List.of("latest", "0.1.1"),
+                        registry.getTags(ref, 0, null).tags());
+                assertEquals(
+                        List.of("0.1.1"), registry.getTags(ref, -1, "latest").tags());
+            });
+        } finally {
+            secureServer.stop();
+        }
     }
 
     @Test
