@@ -1096,10 +1096,12 @@ public final class Registry extends OCI<ContainerRef> {
         }
         ContainerRef containerRef = ref.forRegistry(this).checkBlocked(this);
         if (containerRef.isInsecure(this) && !this.isInsecure()) {
-            return copyForNewTransport(ref.getRegistry(), true).pushBlob(ref, size, stream, annotations);
+            return copyForNewTransport(containerRef.getRegistry(), true)
+                    .pushBlob(containerRef, size, stream, annotations);
         }
         if (!containerRef.isInsecure(this) && this.isInsecure()) {
-            return copyForNewTransport(ref.getRegistry(), false).pushBlob(ref, size, stream, annotations);
+            return copyForNewTransport(containerRef.getRegistry(), false)
+                    .pushBlob(containerRef, size, stream, annotations);
         }
         if (hasBlob(containerRef)) {
             LOG.info("Blob already exists: {}", digest);
