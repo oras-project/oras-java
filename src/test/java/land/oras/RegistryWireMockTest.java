@@ -66,6 +66,7 @@ import land.oras.auth.AuthStoreAuthenticationProvider;
 import land.oras.auth.BearerTokenProvider;
 import land.oras.auth.HttpClient;
 import land.oras.auth.NoAuthProvider;
+import land.oras.auth.RegistriesConf;
 import land.oras.auth.Scopes;
 import land.oras.auth.UsernamePasswordProvider;
 import land.oras.exception.OrasException;
@@ -334,6 +335,49 @@ class RegistryWireMockTest {
         } finally {
             foreignUpload.stop();
         }
+    }
+
+    /**
+     * A secure registry whose prefix rewrite points to an insecure location switches to HTTP for the rewritten
+     * registry, which must receive the streamed blob
+     */
+    @Test
+    void shouldPushStreamedBlobToPrefixRewrittenInsecureRegistry(WireMockRuntimeInfo wmRuntimeInfo) throws IOException {
+        WireMock wireMock = wmRuntimeInfo.getWireMock();
+        String host = wmRuntimeInfo.getHttpBaseUrl().replace("http://", "");
+        byte[] data = "streamed-rewritten".getBytes(StandardCharsets.UTF_8);
+        String digest = SupportedAlgorithm.SHA256.digest(data);
+        String uploads = "/v2/other/stream-rewrite/blobs/uploads/";
+
+        wireMock.register(WireMock.head(WireMock.urlPathEqualTo("/v2/other/stream-rewrite/blobs/%s".formatted(digest)))
+                .willReturn(WireMock.notFound()));
+        wireMock.register(WireMock.post(WireMock.urlPathEqualTo(uploads))
+                .willReturn(
+                        WireMock.aResponse().withStatus(202).withHeader(Const.LOCATION_HEADER, uploads + "session")));
+        wireMock.register(
+                WireMock.put(WireMock.urlPathEqualTo(uploads + "session")).willReturn(WireMock.created()));
+
+        Path conf = configDir.resolve("stream-rewrite-registries.conf");
+        // language=toml
+        Files.writeString(conf, """
+                [[registry]]
+                prefix = "localhost:59997/team"
+                location = "%s/other"
+
+                [[registry]]
+                location = "%s"
+                insecure = true
+                """.formatted(host, host));
+        Registry registry = Registry.Builder.builder()
+                .withRegistriesConf(RegistriesConf.newConf(List.of(conf)))
+                .build();
+        ContainerRef ref = ContainerRef.parse("localhost:59997/team/stream-rewrite@%s".formatted(digest));
+
+        Layer layer = registry.pushBlob(ref, data.length, () -> new ByteArrayInputStream(data), Map.of());
+
+        assertEquals(digest, layer.getDigest());
+        wireMock.verifyThat(WireMock.putRequestedFor(WireMock.urlPathEqualTo(uploads + "session"))
+                .withQueryParam("digest", WireMock.equalTo(digest)));
     }
 
     @Test
