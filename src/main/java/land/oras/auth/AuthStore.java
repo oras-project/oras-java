@@ -28,11 +28,14 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 import land.oras.ContainerRef;
 import land.oras.OrasModel;
 import land.oras.exception.OrasException;
@@ -286,41 +289,33 @@ public class AuthStore {
                 key = key.substring(0, key.lastIndexOf('/'));
             }
 
-            // Check the registry-only key
-            Credential registryCred = credentialStore.get(key);
-            if (registryCred != null) {
-                LOG.debug("Found credential for registry '{}'", key);
-                return registryCred;
-            }
-
-            // Check the key used by docker login for Docker Hub
+            // Check the registry-only key, then the other keys of the registry
             List<String> serverAddresses = serverAddresses(registry);
             for (String serverAddress : serverAddresses) {
-                Credential serverCred = credentialStore.get(serverAddress);
-                if (serverCred != null) {
-                    LOG.debug("Found credential for server address '{}'", serverAddress);
-                    return serverCred;
+                Credential cred = credentialStore.get(serverAddress);
+                if (cred != null) {
+                    LOG.debug("Found credential for registry '{}' at key '{}'", registry, serverAddress);
+                    return cred;
                 }
             }
 
-            // Try credential helper scoped to the registry
-            String helperSuffix = getCredentialHelper(registry);
-            if (helperSuffix != null) {
-                LOG.debug("Using credential helper '{}' for registry '{}'", helperSuffix, registry);
-                Credential helperCred = getFromCredentialHelper(helperSuffix, serverAddresses);
-                if (helperCred != null) {
-                    return helperCred;
+            // Try the credential helpers scoped to the registry, each with the key it is configured for
+            Set<HelperLookup> lookups = new LinkedHashSet<>();
+            for (String serverAddress : serverAddresses) {
+                String helperSuffix = credentialHelperStore.get(serverAddress);
+                if (helperSuffix != null) {
+                    lookups.add(new HelperLookup(helperSuffix, serverAddress));
                 }
             }
 
             // Finally, try all-registries helper
-            helperSuffix = credentialHelperStore.get(ALL_REGISTRIES_HELPER);
-            if (helperSuffix != null) {
-                LOG.debug("Using all-registries credential helper for registry '{}'", registry);
-                return getFromCredentialHelper(helperSuffix, serverAddresses);
+            String allRegistriesSuffix = credentialHelperStore.get(ALL_REGISTRIES_HELPER);
+            if (allRegistriesSuffix != null) {
+                for (String serverAddress : serverAddresses) {
+                    lookups.add(new HelperLookup(allRegistriesSuffix, serverAddress));
+                }
             }
-
-            return null;
+            return getFromCredentialHelpers(registry, lookups);
         }
 
         /**
@@ -339,24 +334,36 @@ public class AuthStore {
         }
 
         /**
-         * The server addresses under which the credentials of a registry can be stored, in lookup order.
-         * It is the registry itself, except for Docker Hub which has the address of {@code docker login} too.
+         * The keys under which the credentials and helpers of a registry can be stored, in lookup order.
+         * It is the registry itself. Docker Hub also has {@code docker.io} and the address of {@code docker login}.
          */
         private static List<String> serverAddresses(String registry) {
-            return switch (registry) {
-                case Const.DEFAULT_REGISTRY, "index.docker.io", "registry-1.docker.io" ->
-                    List.of(DOCKER_HUB_SERVER_ADDRESS, registry);
-                default -> List.of(registry);
-            };
+            if (!Const.DEFAULT_REGISTRY.equals(ContainerRef.normalizeRegistry(registry))) {
+                return List.of(registry);
+            }
+            return Stream.of(registry, Const.DEFAULT_REGISTRY, DOCKER_HUB_SERVER_ADDRESS)
+                    .distinct()
+                    .toList();
         }
 
-        private static @Nullable Credential getFromCredentialHelper(String suffix, List<String> serverAddresses) {
-            for (String serverAddress : serverAddresses) {
+        /**
+         * One question to a credential helper.
+         */
+        private record HelperLookup(String suffix, String serverAddress) {}
+
+        private static @Nullable Credential getFromCredentialHelpers(String registry, Set<HelperLookup> lookups) {
+            String lastError = null;
+            for (HelperLookup lookup : lookups) {
                 try {
-                    return getFromCredentialHelper(suffix, serverAddress);
+                    return getFromCredentialHelper(lookup.suffix(), lookup.serverAddress());
                 } catch (OrasException e) {
-                    LOG.warn("Failed to get credential from helper for '{}': {}", serverAddress, e.getMessage());
+                    // The next one may have it
+                    LOG.debug("No credential for '{}': {}", lookup.serverAddress(), e.getMessage());
+                    lastError = e.getMessage();
                 }
+            }
+            if (lastError != null) {
+                LOG.warn("Failed to get credential from helper for registry {}: {}", registry, lastError);
             }
             return null;
         }
@@ -384,7 +391,6 @@ public class AuthStore {
                     String stdout = new String(proc.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
                     String message = "Credential helper '%s' exited with code %d and error: '%s' and stdout '%s'."
                             .formatted(binary, exit, stderr.trim(), stdout.trim());
-                    LOG.warn(message);
                     throw new OrasException(message);
                 }
 
@@ -392,10 +398,8 @@ public class AuthStore {
                         .asCredential();
 
             } catch (IOException e) {
-                LOG.warn("Failed to execute credential helper '{}': {}", binary, e.getMessage());
                 throw new OrasException("Credential helper '" + binary + "' not found or IO error", e);
             } catch (InterruptedException e) {
-                LOG.warn("Credential helper execution interrupted: {}", e.getMessage());
                 throw new OrasException("Credential helper execution interrupted", e);
             }
         }
