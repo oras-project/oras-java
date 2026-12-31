@@ -101,19 +101,20 @@ class IndexTest {
     }
 
     @Test
-    void shouldNotKeepOriginalJsonOnceModified() {
+    void shouldKeepOriginalJsonWhenModified() {
         ManifestDescriptor descriptor = ManifestDescriptor.of(
                 Const.DEFAULT_MANIFEST_MEDIA_TYPE, SupportedAlgorithm.SHA256.digest("foo".getBytes()), 3);
-        Index index = Index.fromJson(Index.fromManifests(List.of(descriptor)).toJson())
-                .withDescriptor(descriptor);
+        String json = Index.fromManifests(List.of(descriptor)).toJson();
+        Index index = Index.fromJson(json);
 
-        assertNotNull(index.getJson());
-        assertNull(index.withAnnotations(Map.of("foo", "bar")).getJson());
-        assertNull(index.withArtifactType(ArtifactType.from("foo/bar")).getJson());
-        assertNull(index.withSubject(Subject.of(descriptor.getMediaType(), descriptor.getDigest(), 3))
-                .getJson());
-        assertNull(index.withNewManifests(descriptor).getJson());
-        assertNull(index.withRemovedDescriptor(descriptor).getJson());
+        assertEquals(json, index.withAnnotations(Map.of("foo", "bar")).getJson());
+        assertEquals(json, index.withArtifactType(ArtifactType.from("foo/bar")).getJson());
+        assertEquals(
+                json,
+                index.withSubject(Subject.of(descriptor.getMediaType(), descriptor.getDigest(), 3))
+                        .getJson());
+        assertEquals(json, index.withNewManifests(descriptor).getJson());
+        assertEquals(json, index.withRemovedDescriptor(descriptor).getJson());
     }
 
     @Test

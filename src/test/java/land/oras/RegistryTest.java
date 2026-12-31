@@ -34,6 +34,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
@@ -2465,6 +2468,39 @@ class RegistryTest {
         Manifest copiedManifest = registry.getManifest(target.withDigest(manifestDigest));
         assertEquals(manifest, copiedManifest.getJson());
         assertEquals(manifestMediaType, copiedManifest.getDescriptor().getMediaType());
+    }
+
+    @Test
+    void shouldPushOriginalJsonUnlessParsedIndexChanged() {
+        Registry registry = Registry.Builder.builder().withInsecure(true).build();
+        ContainerRef ref = ContainerRef.parse("%s/library/changed-copy:v1".formatted(unsecureRegistry.getRegistry()));
+
+        // Not the layout or the order the SDK writes, so the content shows which JSON was pushed
+        String json = """
+                {
+                   "manifests": [],
+                   "annotations": { "c": "3", "b": "2", "a": "1" },
+                   "mediaType": "%s",
+                   "schemaVersion": 2
+                }""".formatted(Const.DEFAULT_INDEX_MEDIA_TYPE);
+        Index index = Index.fromJson(json);
+
+        // Same content, so the pushed bytes stay the same
+        registry.pushIndex(ref, index.withAnnotations(index.getAnnotations()));
+        assertEquals(json, registry.getIndex(ref).getJson());
+        List<String> keys = new ArrayList<>(index.getAnnotations().keySet());
+        Collections.reverse(keys);
+        Map<String, String> reordered = new LinkedHashMap<>();
+        keys.forEach(key -> reordered.put(key, index.getAnnotations().get(key)));
+        registry.pushIndex(ref, index.withAnnotations(reordered));
+        assertEquals(json, registry.getIndex(ref).getJson());
+
+        // Changed, so the new content is pushed, without a created timestamp
+        Index changed = index.withAnnotations(Map.of("foo", "bar"));
+        registry.pushIndex(ref, changed);
+        assertEquals(json, changed.getJson());
+        assertEquals(changed.toJson(), registry.getIndex(ref).getJson());
+        assertEquals(Map.of("foo", "bar"), registry.getIndex(ref).getAnnotations());
     }
 
     @Test

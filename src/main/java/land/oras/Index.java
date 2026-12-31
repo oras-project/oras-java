@@ -37,6 +37,7 @@ import land.oras.utils.Const;
 import land.oras.utils.JsonUtils;
 import org.jspecify.annotations.NonNull;
 import org.jspecify.annotations.Nullable;
+import tools.jackson.databind.JsonNode;
 
 /**
  * Index from an OCI layout
@@ -231,7 +232,7 @@ public final class Index extends Descriptor implements Describable {
                 subject,
                 this.descriptor,
                 registry,
-                null);
+                json);
     }
 
     /**
@@ -270,7 +271,7 @@ public final class Index extends Descriptor implements Describable {
         }
         newManifests.add(manifest);
         return new Index(
-                schemaVersion, mediaType, artifactType, newManifests, annotations, subject, descriptor, registry, null);
+                schemaVersion, mediaType, artifactType, newManifests, annotations, subject, descriptor, registry, json);
     }
 
     @Override
@@ -298,7 +299,7 @@ public final class Index extends Descriptor implements Describable {
      */
     public Index withAnnotations(Map<String, String> annotations) {
         return new Index(
-                schemaVersion, mediaType, artifactType, manifests, annotations, subject, descriptor, registry, null);
+                schemaVersion, mediaType, artifactType, manifests, annotations, subject, descriptor, registry, json);
     }
 
     /**
@@ -308,7 +309,7 @@ public final class Index extends Descriptor implements Describable {
      */
     public Index withArtifactType(ArtifactType artifactType) {
         return new Index(
-                schemaVersion, mediaType, artifactType, manifests, annotations, subject, descriptor, registry, null);
+                schemaVersion, mediaType, artifactType, manifests, annotations, subject, descriptor, registry, json);
     }
 
     /**
@@ -329,6 +330,21 @@ public final class Index extends Descriptor implements Describable {
     protected Index withJson(String json) {
         this.json = json;
         return this;
+    }
+
+    /**
+     * Return the JSON to write for this index. It is the original JSON as long as it still describes this index, so
+     * that the digest stays the same, and the serialized index once something was changed.
+     * @return The JSON to write
+     */
+    String toOriginalOrUpdatedJson() {
+        String current = toJson();
+        if (json == null) {
+            return current;
+        }
+        // Compare as trees, because another order of the annotations is not a change
+        JsonNode original = JsonUtils.fromJson(fromJson(json).toJson(), JsonNode.class);
+        return original.equals(JsonUtils.fromJson(current, JsonNode.class)) ? json : current;
     }
 
     @Override
@@ -353,7 +369,7 @@ public final class Index extends Descriptor implements Describable {
      */
     public Index withSubject(Subject subject) {
         return new Index(
-                schemaVersion, mediaType, artifactType, manifests, annotations, subject, descriptor, registry, null);
+                schemaVersion, mediaType, artifactType, manifests, annotations, subject, descriptor, registry, json);
     }
 
     /**
