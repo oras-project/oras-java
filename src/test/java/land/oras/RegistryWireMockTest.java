@@ -83,6 +83,8 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.Execution;
 import org.junit.jupiter.api.parallel.ExecutionMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 @WireMockTest
 @Execution(ExecutionMode.SAME_THREAD)
@@ -114,6 +116,9 @@ class RegistryWireMockTest {
 
     @TempDir
     private static Path homeDir5;
+
+    @TempDir
+    private static Path homeDir6;
 
     @Test
     void shouldPassBearerTokenWithExternalRequestedToken(WireMockRuntimeInfo wmRuntimeInfo) {
@@ -2866,11 +2871,13 @@ class RegistryWireMockTest {
                 "digest":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","size":1}]}""".formatted(manifestDigest, manifestBytes.length);
 
         WireMock wireMock = wmRuntimeInfo.getWireMock();
-        // HEAD + GET of the referrer manifest (read before delete to learn its subject)
         stubPushedManifest(wireMock, manifestDigest, Const.DEFAULT_MANIFEST_MEDIA_TYPE, manifestJson, false);
         wireMock.register(
                 WireMock.delete(WireMock.urlPathEqualTo("/v2/library/artifact-text/manifests/" + manifestDigest))
                         .willReturn(WireMock.aResponse().withStatus(202)));
+        wireMock.register(
+                WireMock.get(WireMock.urlPathEqualTo("/v2/library/artifact-text/referrers/" + REFERRERS_SUBJECT_DIGEST))
+                        .willReturn(WireMock.notFound()));
         wireMock.register(WireMock.get(WireMock.urlPathEqualTo(REFERRERS_FALLBACK_TAG_PATH))
                 .willReturn(WireMock.aResponse()
                         .withStatus(200)
@@ -2900,22 +2907,39 @@ class RegistryWireMockTest {
     }
 
     @Test
-    void shouldNotTouchReferrersTagOnDeleteWhenRegistryHasReferrersApi(WireMockRuntimeInfo wmRuntimeInfo) {
+    void shouldNotTouchReferrersTagWhenReferrersApiAvailable(WireMockRuntimeInfo wmRuntimeInfo) {
 
         Manifest manifest = Manifest.empty()
                 .withArtifactType(ArtifactType.from("application/vnd.example.signature"))
                 .withSubject(Subject.of(Const.DEFAULT_MANIFEST_MEDIA_TYPE, REFERRERS_SUBJECT_DIGEST, 2));
         String manifestJson = manifest.toJson();
-        String manifestDigest = SupportedAlgorithm.SHA256.digest(manifestJson.getBytes(StandardCharsets.UTF_8));
+        byte[] manifestBytes = manifestJson.getBytes(StandardCharsets.UTF_8);
+        String manifestDigest = SupportedAlgorithm.SHA256.digest(manifestBytes);
+
+        // A leftover fallback tag that still lists the referrer (e.g. left behind by a registry upgrade)
+        String leftoverIndex = """
+                {"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":\
+                [{"mediaType":"application/vnd.oci.image.manifest.v1+json",\
+                "artifactType":"application/vnd.example.signature","digest":"%s","size":%d}]}""".formatted(manifestDigest, manifestBytes.length);
 
         WireMock wireMock = wmRuntimeInfo.getWireMock();
         stubPushedManifest(wireMock, manifestDigest, Const.DEFAULT_MANIFEST_MEDIA_TYPE, manifestJson, false);
         wireMock.register(
                 WireMock.delete(WireMock.urlPathEqualTo("/v2/library/artifact-text/manifests/" + manifestDigest))
                         .willReturn(WireMock.aResponse().withStatus(202)));
-        // Registry implements the Referrers API: the fallback tag does not exist
+        wireMock.register(
+                WireMock.get(WireMock.urlPathEqualTo("/v2/library/artifact-text/referrers/" + REFERRERS_SUBJECT_DIGEST))
+                        .willReturn(
+                                WireMock.aResponse()
+                                        .withStatus(200)
+                                        .withHeader(Const.CONTENT_TYPE_HEADER, Const.DEFAULT_INDEX_MEDIA_TYPE)
+                                        .withBody(
+                                                "{\"schemaVersion\":2,\"mediaType\":\"application/vnd.oci.image.index.v1+json\",\"manifests\":[]}")));
         wireMock.register(WireMock.get(WireMock.urlPathEqualTo(REFERRERS_FALLBACK_TAG_PATH))
-                .willReturn(WireMock.notFound()));
+                .willReturn(WireMock.aResponse()
+                        .withStatus(200)
+                        .withHeader(Const.CONTENT_TYPE_HEADER, Const.DEFAULT_INDEX_MEDIA_TYPE)
+                        .withBody(leftoverIndex)));
 
         Registry registry = Registry.Builder.builder()
                 .withAuthProvider(authProvider)
@@ -2927,6 +2951,7 @@ class RegistryWireMockTest {
 
         registry.deleteManifest(ref);
 
+        wireMock.verifyThat(0, WireMock.getRequestedFor(WireMock.urlPathEqualTo(REFERRERS_FALLBACK_TAG_PATH)));
         wireMock.verifyThat(0, WireMock.putRequestedFor(WireMock.urlPathEqualTo(REFERRERS_FALLBACK_TAG_PATH)));
     }
 
@@ -2953,8 +2978,13 @@ class RegistryWireMockTest {
         wireMock.verifyThat(0, WireMock.putRequestedFor(WireMock.urlPathEqualTo(REFERRERS_FALLBACK_TAG_PATH)));
     }
 
-    @Test
-    void shouldRestoreReferrerToTagWhenDeleteFails(WireMockRuntimeInfo wmRuntimeInfo) {
+    @ParameterizedTest
+    @CsvSource({
+        "referrers, 500", "referrers, 403",
+        "tag GET, 500", "tag GET, 403",
+        "tag PUT, 500", "tag PUT, 403"
+    })
+    void shouldStillDeleteWhenReferrersTagUpdateFails(String failing, int status, WireMockRuntimeInfo wmRuntimeInfo) {
 
         Manifest manifest = Manifest.empty()
                 .withArtifactType(ArtifactType.from("application/vnd.example.signature"))
@@ -2962,44 +2992,29 @@ class RegistryWireMockTest {
         String manifestJson = manifest.toJson();
         byte[] manifestBytes = manifestJson.getBytes(StandardCharsets.UTF_8);
         String manifestDigest = SupportedAlgorithm.SHA256.digest(manifestBytes);
+        String manifestPath = "/v2/library/artifact-text/manifests/" + manifestDigest;
 
-        String indexWith = """
+        String existingIndex = """
                 {"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":\
                 [{"mediaType":"application/vnd.oci.image.manifest.v1+json",\
                 "artifactType":"application/vnd.example.signature","digest":"%s","size":%d}]}""".formatted(manifestDigest, manifestBytes.length);
-        String indexWithout = """
-                {"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[]}""";
 
         WireMock wireMock = wmRuntimeInfo.getWireMock();
         stubPushedManifest(wireMock, manifestDigest, Const.DEFAULT_MANIFEST_MEDIA_TYPE, manifestJson, false);
-        // The registry refuses the delete (distribution returns 405 unless storage.delete.enabled is set)
+        wireMock.register(WireMock.delete(WireMock.urlPathEqualTo(manifestPath))
+                .willReturn(WireMock.aResponse().withStatus(202)));
+        ResponseDefinitionBuilder failure = WireMock.aResponse().withStatus(status);
         wireMock.register(
-                WireMock.delete(WireMock.urlPathEqualTo("/v2/library/artifact-text/manifests/" + manifestDigest))
-                        .willReturn(WireMock.aResponse().withStatus(405)));
-        // The referrers tag lists the referrer, then (after the remove) is empty, then is restored
+                WireMock.get(WireMock.urlPathEqualTo("/v2/library/artifact-text/referrers/" + REFERRERS_SUBJECT_DIGEST))
+                        .willReturn(failing.equals("referrers") ? failure : WireMock.notFound()));
         wireMock.register(WireMock.get(WireMock.urlPathEqualTo(REFERRERS_FALLBACK_TAG_PATH))
-                .inScenario("restore")
-                .whenScenarioStateIs(Scenario.STARTED)
-                .willReturn(WireMock.aResponse()
-                        .withStatus(200)
-                        .withHeader(Const.CONTENT_TYPE_HEADER, Const.DEFAULT_INDEX_MEDIA_TYPE)
-                        .withBody(indexWith)));
+                .willReturn(
+                        failing.equals("tag GET")
+                                ? failure
+                                : WireMock.ok(existingIndex)
+                                        .withHeader(Const.CONTENT_TYPE_HEADER, Const.DEFAULT_INDEX_MEDIA_TYPE)));
         wireMock.register(WireMock.put(WireMock.urlPathEqualTo(REFERRERS_FALLBACK_TAG_PATH))
-                .inScenario("restore")
-                .whenScenarioStateIs(Scenario.STARTED)
-                .willReturn(WireMock.created())
-                .willSetStateTo("removed"));
-        wireMock.register(WireMock.get(WireMock.urlPathEqualTo(REFERRERS_FALLBACK_TAG_PATH))
-                .inScenario("restore")
-                .whenScenarioStateIs("removed")
-                .willReturn(WireMock.aResponse()
-                        .withStatus(200)
-                        .withHeader(Const.CONTENT_TYPE_HEADER, Const.DEFAULT_INDEX_MEDIA_TYPE)
-                        .withBody(indexWithout)));
-        wireMock.register(WireMock.put(WireMock.urlPathEqualTo(REFERRERS_FALLBACK_TAG_PATH))
-                .inScenario("restore")
-                .whenScenarioStateIs("removed")
-                .willReturn(WireMock.created()));
+                .willReturn(failing.equals("tag PUT") ? failure : WireMock.created()));
 
         Registry registry = Registry.Builder.builder()
                 .withAuthProvider(authProvider)
@@ -3009,11 +3024,243 @@ class RegistryWireMockTest {
                         .formatted(wmRuntimeInfo.getHttpBaseUrl().replace("http://", "")))
                 .withDigest(manifestDigest);
 
-        // The refused delete surfaces...
+        assertDoesNotThrow(() -> registry.deleteManifest(ref));
+        wireMock.verifyThat(1, WireMock.deleteRequestedFor(WireMock.urlPathEqualTo(manifestPath)));
+        if (!failing.equals("tag PUT")) {
+            wireMock.verifyThat(0, WireMock.putRequestedFor(WireMock.urlPathEqualTo(REFERRERS_FALLBACK_TAG_PATH)));
+        }
+    }
+
+    @Test
+    void shouldNotTouchReferrersTagWhenDeleteFails(WireMockRuntimeInfo wmRuntimeInfo) {
+
+        Manifest manifest = Manifest.empty()
+                .withArtifactType(ArtifactType.from("application/vnd.example.signature"))
+                .withSubject(Subject.of(Const.DEFAULT_MANIFEST_MEDIA_TYPE, REFERRERS_SUBJECT_DIGEST, 2));
+        String manifestJson = manifest.toJson();
+        String manifestDigest = SupportedAlgorithm.SHA256.digest(manifestJson.getBytes(StandardCharsets.UTF_8));
+
+        WireMock wireMock = wmRuntimeInfo.getWireMock();
+        stubPushedManifest(wireMock, manifestDigest, Const.DEFAULT_MANIFEST_MEDIA_TYPE, manifestJson, false);
+        // distribution returns 405 unless storage.delete.enabled is set
+        wireMock.register(
+                WireMock.delete(WireMock.urlPathEqualTo("/v2/library/artifact-text/manifests/" + manifestDigest))
+                        .willReturn(WireMock.aResponse().withStatus(405)));
+
+        Registry registry = Registry.Builder.builder()
+                .withAuthProvider(authProvider)
+                .withInsecure(true)
+                .build();
+        ContainerRef ref = ContainerRef.parse("%s/library/artifact-text"
+                        .formatted(wmRuntimeInfo.getHttpBaseUrl().replace("http://", "")))
+                .withDigest(manifestDigest);
+
         assertThrows(OrasException.class, () -> registry.deleteManifest(ref));
-        // ...and the referrer is put back with the same descriptor, so the refused delete has no side effect
+        wireMock.verifyThat(0, WireMock.getRequestedFor(WireMock.urlPathEqualTo(REFERRERS_FALLBACK_TAG_PATH)));
+        wireMock.verifyThat(0, WireMock.putRequestedFor(WireMock.urlPathEqualTo(REFERRERS_FALLBACK_TAG_PATH)));
+    }
+
+    @Test
+    void shouldRemoveReferrerForDeletedIndexWithSubject(WireMockRuntimeInfo wmRuntimeInfo) {
+
+        String indexJson = """
+                {"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json",\
+                "artifactType":"application/vnd.example.signature","manifests":[],\
+                "subject":{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"%s","size":2}}""".formatted(REFERRERS_SUBJECT_DIGEST);
+        byte[] indexBytes = indexJson.getBytes(StandardCharsets.UTF_8);
+        String indexDigest = SupportedAlgorithm.SHA256.digest(indexBytes);
+
+        String existingIndex = """
+                {"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":\
+                [{"mediaType":"application/vnd.oci.image.index.v1+json",\
+                "artifactType":"application/vnd.example.signature","digest":"%s","size":%d}]}""".formatted(indexDigest, indexBytes.length);
+
+        WireMock wireMock = wmRuntimeInfo.getWireMock();
+        stubPushedManifest(wireMock, indexDigest, Const.DEFAULT_INDEX_MEDIA_TYPE, indexJson, false);
+        wireMock.register(WireMock.delete(WireMock.urlPathEqualTo("/v2/library/artifact-text/manifests/" + indexDigest))
+                .willReturn(WireMock.aResponse().withStatus(202)));
+        wireMock.register(
+                WireMock.get(WireMock.urlPathEqualTo("/v2/library/artifact-text/referrers/" + REFERRERS_SUBJECT_DIGEST))
+                        .willReturn(WireMock.notFound()));
+        wireMock.register(WireMock.get(WireMock.urlPathEqualTo(REFERRERS_FALLBACK_TAG_PATH))
+                .willReturn(WireMock.aResponse()
+                        .withStatus(200)
+                        .withHeader(Const.CONTENT_TYPE_HEADER, Const.DEFAULT_INDEX_MEDIA_TYPE)
+                        .withBody(existingIndex)));
+        wireMock.register(WireMock.put(WireMock.urlPathEqualTo(REFERRERS_FALLBACK_TAG_PATH))
+                .willReturn(WireMock.created()));
+
+        Registry registry = Registry.Builder.builder()
+                .withAuthProvider(authProvider)
+                .withInsecure(true)
+                .build();
+        ContainerRef ref = ContainerRef.parse("%s/library/artifact-text"
+                        .formatted(wmRuntimeInfo.getHttpBaseUrl().replace("http://", "")))
+                .withDigest(indexDigest);
+
+        registry.deleteManifest(ref);
+
+        String expectedIndex =
+                "{\"schemaVersion\":2,\"mediaType\":\"application/vnd.oci.image.index.v1+json\",\"manifests\":[]}";
         wireMock.verifyThat(WireMock.putRequestedFor(WireMock.urlPathEqualTo(REFERRERS_FALLBACK_TAG_PATH))
-                .withRequestBody(WireMock.equalToJson(indexWith)));
+                .withRequestBody(WireMock.equalToJson(expectedIndex)));
+    }
+
+    @Test
+    void shouldStillDeleteWhenManifestCannotBeRead(WireMockRuntimeInfo wmRuntimeInfo) {
+
+        String manifestDigest = "sha256:ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+
+        WireMock wireMock = wmRuntimeInfo.getWireMock();
+        String manifestPath = "/v2/library/artifact-text/manifests/" + manifestDigest;
+        wireMock.register(WireMock.get(WireMock.urlPathEqualTo(manifestPath)).willReturn(WireMock.serverError()));
+        wireMock.register(WireMock.delete(WireMock.urlPathEqualTo(manifestPath))
+                .willReturn(WireMock.aResponse().withStatus(202)));
+
+        Registry registry = Registry.Builder.builder()
+                .withAuthProvider(authProvider)
+                .withInsecure(true)
+                .build();
+        ContainerRef ref = ContainerRef.parse("%s/library/artifact-text"
+                        .formatted(wmRuntimeInfo.getHttpBaseUrl().replace("http://", "")))
+                .withDigest(manifestDigest);
+
+        assertDoesNotThrow(() -> registry.deleteManifest(ref));
+        wireMock.verifyThat(1, WireMock.deleteRequestedFor(WireMock.urlPathEqualTo(manifestPath)));
+        wireMock.verifyThat(0, WireMock.putRequestedFor(WireMock.urlPathEqualTo(REFERRERS_FALLBACK_TAG_PATH)));
+    }
+
+    @Test
+    void shouldLeaveReferrersTagUntouchedWhenNotAReferrersList(WireMockRuntimeInfo wmRuntimeInfo) {
+
+        Manifest manifest = Manifest.empty()
+                .withArtifactType(ArtifactType.from("application/vnd.example.signature"))
+                .withSubject(Subject.of(Const.DEFAULT_MANIFEST_MEDIA_TYPE, REFERRERS_SUBJECT_DIGEST, 2));
+        String manifestJson = manifest.toJson();
+        String manifestDigest = SupportedAlgorithm.SHA256.digest(manifestJson.getBytes(StandardCharsets.UTF_8));
+
+        WireMock wireMock = wmRuntimeInfo.getWireMock();
+        stubPushedManifest(wireMock, manifestDigest, Const.DEFAULT_MANIFEST_MEDIA_TYPE, manifestJson, false);
+        wireMock.register(
+                WireMock.delete(WireMock.urlPathEqualTo("/v2/library/artifact-text/manifests/" + manifestDigest))
+                        .willReturn(WireMock.aResponse().withStatus(202)));
+        wireMock.register(
+                WireMock.get(WireMock.urlPathEqualTo("/v2/library/artifact-text/referrers/" + REFERRERS_SUBJECT_DIGEST))
+                        .willReturn(WireMock.notFound()));
+        // The tag name collides with an ordinary manifest, not a referrers index
+        wireMock.register(WireMock.get(WireMock.urlPathEqualTo(REFERRERS_FALLBACK_TAG_PATH))
+                .willReturn(WireMock.aResponse()
+                        .withStatus(200)
+                        .withHeader(Const.CONTENT_TYPE_HEADER, Const.DEFAULT_MANIFEST_MEDIA_TYPE)
+                        .withBody(manifestJson)));
+
+        Registry registry = Registry.Builder.builder()
+                .withAuthProvider(authProvider)
+                .withInsecure(true)
+                .build();
+        ContainerRef ref = ContainerRef.parse("%s/library/artifact-text"
+                        .formatted(wmRuntimeInfo.getHttpBaseUrl().replace("http://", "")))
+                .withDigest(manifestDigest);
+
+        registry.deleteManifest(ref);
+
+        wireMock.verifyThat(0, WireMock.putRequestedFor(WireMock.urlPathEqualTo(REFERRERS_FALLBACK_TAG_PATH)));
+    }
+
+    @Test
+    void shouldNotRewriteReferrersTagWhenReferrerNotListed(WireMockRuntimeInfo wmRuntimeInfo) {
+
+        Manifest manifest = Manifest.empty()
+                .withArtifactType(ArtifactType.from("application/vnd.example.signature"))
+                .withSubject(Subject.of(Const.DEFAULT_MANIFEST_MEDIA_TYPE, REFERRERS_SUBJECT_DIGEST, 2));
+        String manifestJson = manifest.toJson();
+        String manifestDigest = SupportedAlgorithm.SHA256.digest(manifestJson.getBytes(StandardCharsets.UTF_8));
+
+        String otherOnly = """
+                {"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":\
+                [{"mediaType":"application/vnd.oci.image.manifest.v1+json",\
+                "artifactType":"application/vnd.other+json",\
+                "digest":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","size":1}]}""";
+
+        WireMock wireMock = wmRuntimeInfo.getWireMock();
+        stubPushedManifest(wireMock, manifestDigest, Const.DEFAULT_MANIFEST_MEDIA_TYPE, manifestJson, false);
+        wireMock.register(
+                WireMock.delete(WireMock.urlPathEqualTo("/v2/library/artifact-text/manifests/" + manifestDigest))
+                        .willReturn(WireMock.aResponse().withStatus(202)));
+        wireMock.register(
+                WireMock.get(WireMock.urlPathEqualTo("/v2/library/artifact-text/referrers/" + REFERRERS_SUBJECT_DIGEST))
+                        .willReturn(WireMock.notFound()));
+        wireMock.register(WireMock.get(WireMock.urlPathEqualTo(REFERRERS_FALLBACK_TAG_PATH))
+                .willReturn(WireMock.aResponse()
+                        .withStatus(200)
+                        .withHeader(Const.CONTENT_TYPE_HEADER, Const.DEFAULT_INDEX_MEDIA_TYPE)
+                        .withBody(otherOnly)));
+
+        Registry registry = Registry.Builder.builder()
+                .withAuthProvider(authProvider)
+                .withInsecure(true)
+                .build();
+        ContainerRef ref = ContainerRef.parse("%s/library/artifact-text"
+                        .formatted(wmRuntimeInfo.getHttpBaseUrl().replace("http://", "")))
+                .withDigest(manifestDigest);
+
+        registry.deleteManifest(ref);
+
+        wireMock.verifyThat(0, WireMock.putRequestedFor(WireMock.urlPathEqualTo(REFERRERS_FALLBACK_TAG_PATH)));
+    }
+
+    @Test
+    @ResourceLock(EnvironmentLock.SYSTEM_ENVIRONMENT)
+    void shouldNotContactMirrorWhenDeletingManifest(WireMockRuntimeInfo wmRuntimeInfo) throws Exception {
+
+        Manifest manifest = Manifest.empty()
+                .withArtifactType(ArtifactType.from("application/vnd.example.signature"))
+                .withSubject(Subject.of(Const.DEFAULT_MANIFEST_MEDIA_TYPE, REFERRERS_SUBJECT_DIGEST, 2));
+        String manifestJson = manifest.toJson();
+        String manifestDigest = SupportedAlgorithm.SHA256.digest(manifestJson.getBytes(StandardCharsets.UTF_8));
+
+        WireMock origin = wmRuntimeInfo.getWireMock();
+        String originHost = wmRuntimeInfo.getHttpBaseUrl().replace("http://", "");
+        stubPushedManifest(origin, manifestDigest, Const.DEFAULT_MANIFEST_MEDIA_TYPE, manifestJson, false);
+        origin.register(
+                WireMock.delete(WireMock.urlPathEqualTo("/v2/library/artifact-text/manifests/" + manifestDigest))
+                        .willReturn(WireMock.aResponse().withStatus(202)));
+        origin.register(
+                WireMock.get(WireMock.urlPathEqualTo("/v2/library/artifact-text/referrers/" + REFERRERS_SUBJECT_DIGEST))
+                        .willReturn(WireMock.notFound()));
+        origin.register(WireMock.get(WireMock.urlPathEqualTo(REFERRERS_FALLBACK_TAG_PATH))
+                .willReturn(WireMock.notFound()));
+
+        WireMockServer mirror =
+                new WireMockServer(WireMockConfiguration.options().dynamicPort());
+        mirror.start();
+        try {
+            // language=toml
+            String config = """
+                    [[registry]]
+                    prefix = "%s"
+                    location = "%s"
+                    insecure = true
+
+                    [[registry.mirror]]
+                    location = "localhost:%d"
+                    insecure = true
+                    """.formatted(originHost, originHost, mirror.port());
+            TestUtils.createRegistriesConfFile(homeDir6, config);
+            TestUtils.withHome(homeDir6, () -> {
+                Registry registry = Registry.Builder.builder()
+                        .withAuthProvider(authProvider)
+                        .withInsecure(true)
+                        .build();
+                ContainerRef ref = ContainerRef.parse(originHost + "/library/artifact-text")
+                        .withDigest(manifestDigest);
+                registry.deleteManifest(ref);
+            });
+
+            assertEquals(0, mirror.getAllServeEvents().size(), "the configured mirror must not be contacted on delete");
+        } finally {
+            mirror.stop();
+        }
     }
 
     @Test
