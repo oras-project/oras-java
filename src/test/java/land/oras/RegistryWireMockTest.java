@@ -2847,6 +2847,176 @@ class RegistryWireMockTest {
     }
 
     @Test
+    void shouldRemoveReferrerFromReferrersTagOnDeleteWithoutReferrersApi(WireMockRuntimeInfo wmRuntimeInfo) {
+
+        Manifest manifest = Manifest.empty()
+                .withArtifactType(ArtifactType.from("application/vnd.example.signature"))
+                .withSubject(Subject.of(Const.DEFAULT_MANIFEST_MEDIA_TYPE, REFERRERS_SUBJECT_DIGEST, 2));
+        String manifestJson = manifest.toJson();
+        byte[] manifestBytes = manifestJson.getBytes(StandardCharsets.UTF_8);
+        String manifestDigest = SupportedAlgorithm.SHA256.digest(manifestBytes);
+
+        // The referrers tag lists the referrer being deleted plus an unrelated one
+        String existingIndex = """
+                {"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":\
+                [{"mediaType":"application/vnd.oci.image.manifest.v1+json",\
+                "artifactType":"application/vnd.example.signature","digest":"%s","size":%d},\
+                {"mediaType":"application/vnd.oci.image.manifest.v1+json",\
+                "artifactType":"application/vnd.other+json",\
+                "digest":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","size":1}]}""".formatted(manifestDigest, manifestBytes.length);
+
+        WireMock wireMock = wmRuntimeInfo.getWireMock();
+        // HEAD + GET of the referrer manifest (read before delete to learn its subject)
+        stubPushedManifest(wireMock, manifestDigest, Const.DEFAULT_MANIFEST_MEDIA_TYPE, manifestJson, false);
+        wireMock.register(
+                WireMock.delete(WireMock.urlPathEqualTo("/v2/library/artifact-text/manifests/" + manifestDigest))
+                        .willReturn(WireMock.aResponse().withStatus(202)));
+        wireMock.register(WireMock.get(WireMock.urlPathEqualTo(REFERRERS_FALLBACK_TAG_PATH))
+                .willReturn(WireMock.aResponse()
+                        .withStatus(200)
+                        .withHeader(Const.CONTENT_TYPE_HEADER, Const.DEFAULT_INDEX_MEDIA_TYPE)
+                        .withBody(existingIndex)));
+        wireMock.register(WireMock.put(WireMock.urlPathEqualTo(REFERRERS_FALLBACK_TAG_PATH))
+                .willReturn(WireMock.created()));
+
+        Registry registry = Registry.Builder.builder()
+                .withAuthProvider(authProvider)
+                .withInsecure(true)
+                .build();
+        ContainerRef ref = ContainerRef.parse("%s/library/artifact-text"
+                        .formatted(wmRuntimeInfo.getHttpBaseUrl().replace("http://", "")))
+                .withDigest(manifestDigest);
+
+        registry.deleteManifest(ref);
+
+        // The deleted referrer is removed from the tag, the unrelated one is kept
+        String expectedIndex = """
+                {"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":\
+                [{"mediaType":"application/vnd.oci.image.manifest.v1+json",\
+                "artifactType":"application/vnd.other+json",\
+                "digest":"sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","size":1}]}""";
+        wireMock.verifyThat(WireMock.putRequestedFor(WireMock.urlPathEqualTo(REFERRERS_FALLBACK_TAG_PATH))
+                .withRequestBody(WireMock.equalToJson(expectedIndex)));
+    }
+
+    @Test
+    void shouldNotTouchReferrersTagOnDeleteWhenRegistryHasReferrersApi(WireMockRuntimeInfo wmRuntimeInfo) {
+
+        Manifest manifest = Manifest.empty()
+                .withArtifactType(ArtifactType.from("application/vnd.example.signature"))
+                .withSubject(Subject.of(Const.DEFAULT_MANIFEST_MEDIA_TYPE, REFERRERS_SUBJECT_DIGEST, 2));
+        String manifestJson = manifest.toJson();
+        String manifestDigest = SupportedAlgorithm.SHA256.digest(manifestJson.getBytes(StandardCharsets.UTF_8));
+
+        WireMock wireMock = wmRuntimeInfo.getWireMock();
+        stubPushedManifest(wireMock, manifestDigest, Const.DEFAULT_MANIFEST_MEDIA_TYPE, manifestJson, false);
+        wireMock.register(
+                WireMock.delete(WireMock.urlPathEqualTo("/v2/library/artifact-text/manifests/" + manifestDigest))
+                        .willReturn(WireMock.aResponse().withStatus(202)));
+        // Registry implements the Referrers API: the fallback tag does not exist
+        wireMock.register(WireMock.get(WireMock.urlPathEqualTo(REFERRERS_FALLBACK_TAG_PATH))
+                .willReturn(WireMock.notFound()));
+
+        Registry registry = Registry.Builder.builder()
+                .withAuthProvider(authProvider)
+                .withInsecure(true)
+                .build();
+        ContainerRef ref = ContainerRef.parse("%s/library/artifact-text"
+                        .formatted(wmRuntimeInfo.getHttpBaseUrl().replace("http://", "")))
+                .withDigest(manifestDigest);
+
+        registry.deleteManifest(ref);
+
+        wireMock.verifyThat(0, WireMock.putRequestedFor(WireMock.urlPathEqualTo(REFERRERS_FALLBACK_TAG_PATH)));
+    }
+
+    @Test
+    void shouldNotTouchReferrersTagOnDeleteByTag(WireMockRuntimeInfo wmRuntimeInfo) {
+
+        WireMock wireMock = wmRuntimeInfo.getWireMock();
+        String tagPath = "/v2/library/artifact-text/manifests/sig";
+        wireMock.register(WireMock.delete(WireMock.urlPathEqualTo(tagPath))
+                .willReturn(WireMock.aResponse().withStatus(202)));
+
+        Registry registry = Registry.Builder.builder()
+                .withAuthProvider(authProvider)
+                .withInsecure(true)
+                .build();
+        ContainerRef ref = ContainerRef.parse("%s/library/artifact-text:sig"
+                .formatted(wmRuntimeInfo.getHttpBaseUrl().replace("http://", "")));
+
+        registry.deleteManifest(ref);
+
+        // A delete by tag is an untag on common registries: the manifest and its referrers survive, so the manifest
+        // is not read and the referrers tag is left untouched.
+        wireMock.verifyThat(0, WireMock.getRequestedFor(WireMock.urlPathEqualTo(tagPath)));
+        wireMock.verifyThat(0, WireMock.putRequestedFor(WireMock.urlPathEqualTo(REFERRERS_FALLBACK_TAG_PATH)));
+    }
+
+    @Test
+    void shouldRestoreReferrerToTagWhenDeleteFails(WireMockRuntimeInfo wmRuntimeInfo) {
+
+        Manifest manifest = Manifest.empty()
+                .withArtifactType(ArtifactType.from("application/vnd.example.signature"))
+                .withSubject(Subject.of(Const.DEFAULT_MANIFEST_MEDIA_TYPE, REFERRERS_SUBJECT_DIGEST, 2));
+        String manifestJson = manifest.toJson();
+        byte[] manifestBytes = manifestJson.getBytes(StandardCharsets.UTF_8);
+        String manifestDigest = SupportedAlgorithm.SHA256.digest(manifestBytes);
+
+        String indexWith = """
+                {"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":\
+                [{"mediaType":"application/vnd.oci.image.manifest.v1+json",\
+                "artifactType":"application/vnd.example.signature","digest":"%s","size":%d}]}""".formatted(manifestDigest, manifestBytes.length);
+        String indexWithout = """
+                {"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":[]}""";
+
+        WireMock wireMock = wmRuntimeInfo.getWireMock();
+        stubPushedManifest(wireMock, manifestDigest, Const.DEFAULT_MANIFEST_MEDIA_TYPE, manifestJson, false);
+        // The registry refuses the delete (distribution returns 405 unless storage.delete.enabled is set)
+        wireMock.register(
+                WireMock.delete(WireMock.urlPathEqualTo("/v2/library/artifact-text/manifests/" + manifestDigest))
+                        .willReturn(WireMock.aResponse().withStatus(405)));
+        // The referrers tag lists the referrer, then (after the remove) is empty, then is restored
+        wireMock.register(WireMock.get(WireMock.urlPathEqualTo(REFERRERS_FALLBACK_TAG_PATH))
+                .inScenario("restore")
+                .whenScenarioStateIs(Scenario.STARTED)
+                .willReturn(WireMock.aResponse()
+                        .withStatus(200)
+                        .withHeader(Const.CONTENT_TYPE_HEADER, Const.DEFAULT_INDEX_MEDIA_TYPE)
+                        .withBody(indexWith)));
+        wireMock.register(WireMock.put(WireMock.urlPathEqualTo(REFERRERS_FALLBACK_TAG_PATH))
+                .inScenario("restore")
+                .whenScenarioStateIs(Scenario.STARTED)
+                .willReturn(WireMock.created())
+                .willSetStateTo("removed"));
+        wireMock.register(WireMock.get(WireMock.urlPathEqualTo(REFERRERS_FALLBACK_TAG_PATH))
+                .inScenario("restore")
+                .whenScenarioStateIs("removed")
+                .willReturn(WireMock.aResponse()
+                        .withStatus(200)
+                        .withHeader(Const.CONTENT_TYPE_HEADER, Const.DEFAULT_INDEX_MEDIA_TYPE)
+                        .withBody(indexWithout)));
+        wireMock.register(WireMock.put(WireMock.urlPathEqualTo(REFERRERS_FALLBACK_TAG_PATH))
+                .inScenario("restore")
+                .whenScenarioStateIs("removed")
+                .willReturn(WireMock.created()));
+
+        Registry registry = Registry.Builder.builder()
+                .withAuthProvider(authProvider)
+                .withInsecure(true)
+                .build();
+        ContainerRef ref = ContainerRef.parse("%s/library/artifact-text"
+                        .formatted(wmRuntimeInfo.getHttpBaseUrl().replace("http://", "")))
+                .withDigest(manifestDigest);
+
+        // The refused delete surfaces...
+        assertThrows(OrasException.class, () -> registry.deleteManifest(ref));
+        // ...and the referrer is put back with the same descriptor, so the refused delete has no side effect
+        wireMock.verifyThat(WireMock.putRequestedFor(WireMock.urlPathEqualTo(REFERRERS_FALLBACK_TAG_PATH))
+                .withRequestBody(WireMock.equalToJson(indexWith)));
+    }
+
+    @Test
     void shouldFailWhenReferrersTagIsNotAnIndex(WireMockRuntimeInfo wmRuntimeInfo) {
         assertReferrersTagNotUpdated(
                 wmRuntimeInfo,
