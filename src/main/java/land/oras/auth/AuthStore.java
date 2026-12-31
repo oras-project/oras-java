@@ -301,11 +301,11 @@ public class AuthStore {
             }
 
             // Try the credential helpers scoped to the registry, each with the key it is configured for
-            Set<HelperLookup> lookups = new LinkedHashSet<>();
+            Set<Map.Entry<String, String>> lookups = new LinkedHashSet<>();
             for (String serverAddress : serverAddresses) {
                 String helperSuffix = credentialHelperStore.get(serverAddress);
                 if (helperSuffix != null) {
-                    lookups.add(new HelperLookup(helperSuffix, serverAddress));
+                    lookups.add(Map.entry(helperSuffix, serverAddress));
                 }
             }
 
@@ -313,7 +313,7 @@ public class AuthStore {
             String allRegistriesSuffix = credentialHelperStore.get(ALL_REGISTRIES_HELPER);
             if (allRegistriesSuffix != null) {
                 for (String serverAddress : serverAddresses) {
-                    lookups.add(new HelperLookup(allRegistriesSuffix, serverAddress));
+                    lookups.add(Map.entry(allRegistriesSuffix, serverAddress));
                 }
             }
             return getFromCredentialHelpers(registry, lookups);
@@ -348,45 +348,43 @@ public class AuthStore {
         }
 
         /**
-         * One question to a credential helper.
+         * Ask the credential helpers in order. Each entry is a helper suffix and the server address to ask it for.
          */
-        private record HelperLookup(String suffix, String serverAddress) {}
-
-        /**
-         * A credential helper ran, but it has no credential for the server address.
-         */
-        private static final class CredentialNotFoundException extends OrasException {
-            private CredentialNotFoundException(String message) {
-                super(message);
-            }
-        }
-
-        private static @Nullable Credential getFromCredentialHelpers(String registry, Set<HelperLookup> lookups) {
-            String lastError = null;
+        private static @Nullable Credential getFromCredentialHelpers(
+                String registry, Set<Map.Entry<String, String>> lookups) {
+            boolean notFound = false;
             Set<String> brokenHelpers = new HashSet<>();
-            for (HelperLookup lookup : lookups) {
-                if (brokenHelpers.contains(lookup.suffix())) {
+            for (Map.Entry<String, String> lookup : lookups) {
+                if (brokenHelpers.contains(lookup.getKey())) {
                     continue;
                 }
                 try {
-                    return getFromCredentialHelper(lookup.suffix(), lookup.serverAddress());
-                } catch (CredentialNotFoundException e) {
+                    Credential credential = getFromCredentialHelper(lookup.getKey(), lookup.getValue());
+                    if (credential != null) {
+                        return credential;
+                    }
                     // The next one may have it
-                    LOG.debug("No credential for '{}': {}", lookup.serverAddress(), e.getMessage());
-                    lastError = e.getMessage();
+                    notFound = true;
                 } catch (OrasException e) {
                     // Always tell, because the next one may answer with another account
                     LOG.warn("Failed to get credential from helper for registry {}: {}", registry, e.getMessage());
-                    brokenHelpers.add(lookup.suffix());
+                    brokenHelpers.add(lookup.getKey());
                 }
             }
-            if (lastError != null) {
-                LOG.warn("Failed to get credential from helper for registry {}: {}", registry, lastError);
+            if (notFound) {
+                LOG.warn("Failed to get credential from helper for registry {}: no credential found", registry);
             }
             return null;
         }
 
-        private static Credential getFromCredentialHelper(String suffix, String hostname) throws OrasException {
+        /**
+         * Ask one credential helper.
+         *
+         * @return The credential or {@code null} if the helper has none for the hostname.
+         * @throws OrasException If the helper cannot run.
+         */
+        private static @Nullable Credential getFromCredentialHelper(String suffix, String hostname)
+                throws OrasException {
 
             LOG.debug("Looking for credential helper 'docker-credential-{}' for hostname '{}'", suffix, hostname);
 
@@ -407,9 +405,14 @@ public class AuthStore {
                 if (exit != 0) {
                     String stderr = new String(proc.getErrorStream().readAllBytes(), StandardCharsets.UTF_8);
                     String stdout = new String(proc.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-                    String message = "Credential helper '%s' exited with code %d and error: '%s' and stdout '%s'."
-                            .formatted(binary, exit, stderr.trim(), stdout.trim());
-                    throw new CredentialNotFoundException(message);
+                    LOG.debug(
+                            "Credential helper '{}' exited with code {} for '{}' and error: '{}' and stdout '{}'.",
+                            binary,
+                            exit,
+                            hostname,
+                            stderr.trim(),
+                            stdout.trim());
+                    return null;
                 }
 
                 return JsonUtils.fromJson(proc.getInputStream(), CredentialHelperResponse.class)
