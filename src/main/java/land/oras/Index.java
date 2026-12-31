@@ -231,7 +231,7 @@ public final class Index extends Descriptor implements Describable {
                 subject,
                 this.descriptor,
                 registry,
-                json);
+                null);
     }
 
     /**
@@ -270,7 +270,7 @@ public final class Index extends Descriptor implements Describable {
         }
         newManifests.add(manifest);
         return new Index(
-                schemaVersion, mediaType, artifactType, newManifests, annotations, subject, descriptor, registry, json);
+                schemaVersion, mediaType, artifactType, newManifests, annotations, subject, descriptor, registry, null);
     }
 
     @Override
@@ -298,7 +298,7 @@ public final class Index extends Descriptor implements Describable {
      */
     public Index withAnnotations(Map<String, String> annotations) {
         return new Index(
-                schemaVersion, mediaType, artifactType, manifests, annotations, subject, descriptor, registry, json);
+                schemaVersion, mediaType, artifactType, manifests, annotations, subject, descriptor, registry, null);
     }
 
     /**
@@ -308,7 +308,7 @@ public final class Index extends Descriptor implements Describable {
      */
     public Index withArtifactType(ArtifactType artifactType) {
         return new Index(
-                schemaVersion, mediaType, artifactType, manifests, annotations, subject, descriptor, registry, json);
+                schemaVersion, mediaType, artifactType, manifests, annotations, subject, descriptor, registry, null);
     }
 
     /**
@@ -353,7 +353,7 @@ public final class Index extends Descriptor implements Describable {
      */
     public Index withSubject(Subject subject) {
         return new Index(
-                schemaVersion, mediaType, artifactType, manifests, annotations, subject, descriptor, registry, json);
+                schemaVersion, mediaType, artifactType, manifests, annotations, subject, descriptor, registry, null);
     }
 
     /**
