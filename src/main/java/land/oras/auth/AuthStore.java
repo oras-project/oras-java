@@ -36,6 +36,7 @@ import java.util.regex.Pattern;
 import land.oras.ContainerRef;
 import land.oras.OrasModel;
 import land.oras.exception.OrasException;
+import land.oras.utils.Const;
 import land.oras.utils.JsonUtils;
 import org.jspecify.annotations.NullMarked;
 import org.jspecify.annotations.Nullable;
@@ -56,6 +57,11 @@ public class AuthStore {
      * Credentials helper for all registries
      */
     private static final String ALL_REGISTRIES_HELPER = "*";
+
+    /**
+     * Server address under which {@code docker login} stores the Docker Hub credentials
+     */
+    private static final String DOCKER_HUB_SERVER_ADDRESS = "https://index.docker.io/v1/";
 
     /**
      * Allowed characters for a credential-helper suffix
@@ -154,7 +160,7 @@ public class AuthStore {
      * @return Credential helper binary name or null if not found.
      */
     public @Nullable String getCredentialHelperBinary(ContainerRef containerRef) {
-        String helper = config.credentialHelperStore.get(containerRef.getRegistry());
+        String helper = config.getCredentialHelper(containerRef.getRegistry());
         if (helper == null) {
             return null;
         }
@@ -169,7 +175,7 @@ public class AuthStore {
      */
     @OrasModel
     record ConfigFile(
-            Map<String, Map<String, String>> auths,
+            @Nullable Map<String, Map<String, String>> auths,
             @Nullable Map<String, String> credHelpers,
             @Nullable String credsStore) {
 
@@ -227,7 +233,9 @@ public class AuthStore {
                         configFile.credsStore != null
                                 ? Map.of(ALL_REGISTRIES_HELPER, configFile.credsStore)
                                 : Map.of());
-                configFile.auths.forEach((host, value) -> {
+                // A config that only sets credsStore or credHelpers has no auths
+                Map<String, Map<String, String>> auths = configFile.auths != null ? configFile.auths : Map.of();
+                auths.forEach((host, value) -> {
                     String auth = value.get("auth");
                     if (auth != null) {
                         String base64Decoded = new String(Base64.getDecoder().decode(auth), StandardCharsets.UTF_8);
@@ -285,31 +293,71 @@ public class AuthStore {
                 return registryCred;
             }
 
+            // Check the key used by docker login for Docker Hub
+            List<String> serverAddresses = serverAddresses(registry);
+            for (String serverAddress : serverAddresses) {
+                Credential serverCred = credentialStore.get(serverAddress);
+                if (serverCred != null) {
+                    LOG.debug("Found credential for server address '{}'", serverAddress);
+                    return serverCred;
+                }
+            }
+
             // Try credential helper scoped to the registry
-            String helperSuffix = credentialHelperStore.get(registry);
+            String helperSuffix = getCredentialHelper(registry);
             if (helperSuffix != null) {
-                try {
-                    LOG.debug("Using credential helper '{}' for registry '{}'", helperSuffix, registry);
-                    return getFromCredentialHelper(helperSuffix, registry);
-                } catch (OrasException e) {
-                    LOG.warn("Failed to get credential from helper for registry {}: {}", registry, e.getMessage());
+                LOG.debug("Using credential helper '{}' for registry '{}'", helperSuffix, registry);
+                Credential helperCred = getFromCredentialHelper(helperSuffix, serverAddresses);
+                if (helperCred != null) {
+                    return helperCred;
                 }
             }
 
             // Finally, try all-registries helper
             helperSuffix = credentialHelperStore.get(ALL_REGISTRIES_HELPER);
             if (helperSuffix != null) {
-                try {
-                    LOG.debug("Using all-registries credential helper for registry '{}'", registry);
-                    return getFromCredentialHelper(helperSuffix, registry);
-                } catch (OrasException e) {
-                    LOG.warn(
-                            "Failed to get credential from all-registries helper for registry {}: {}",
-                            registry,
-                            e.getMessage());
-                }
+                LOG.debug("Using all-registries credential helper for registry '{}'", registry);
+                return getFromCredentialHelper(helperSuffix, serverAddresses);
             }
 
+            return null;
+        }
+
+        /**
+         * Get the suffix of the credential helper scoped to the given registry.
+         *
+         * @param registry The registry.
+         * @return The helper suffix or {@code null} if the registry has no own helper.
+         */
+        @Nullable
+        String getCredentialHelper(String registry) {
+            return serverAddresses(registry).stream()
+                    .map(credentialHelperStore::get)
+                    .filter(Objects::nonNull)
+                    .findFirst()
+                    .orElse(null);
+        }
+
+        /**
+         * The server addresses under which the credentials of a registry can be stored, in lookup order.
+         * It is the registry itself, except for Docker Hub which has the address of {@code docker login} too.
+         */
+        private static List<String> serverAddresses(String registry) {
+            return switch (registry) {
+                case Const.DEFAULT_REGISTRY, "index.docker.io", "registry-1.docker.io" ->
+                    List.of(DOCKER_HUB_SERVER_ADDRESS, registry);
+                default -> List.of(registry);
+            };
+        }
+
+        private static @Nullable Credential getFromCredentialHelper(String suffix, List<String> serverAddresses) {
+            for (String serverAddress : serverAddresses) {
+                try {
+                    return getFromCredentialHelper(suffix, serverAddress);
+                } catch (OrasException e) {
+                    LOG.warn("Failed to get credential from helper for '{}': {}", serverAddress, e.getMessage());
+                }
+            }
             return null;
         }
 

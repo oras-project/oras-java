@@ -37,6 +37,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.Mockito;
 import uk.org.webcompere.systemstubs.environment.EnvironmentVariables;
 import uk.org.webcompere.systemstubs.properties.SystemProperties;
@@ -490,6 +492,74 @@ class AuthStoreTest {
 
         // Clean up by deleting the temporary file
         Files.delete(tempDir);
+    }
+
+    @Test
+    void shouldLoadConfigThatOnlySetsACredentialHelper() throws Exception {
+        // language=json
+        String config = """
+        { "credsStore": "ecr-login", "credHelpers": { "ghcr.io": "gh" } }
+        """;
+        Path configFile = tempDir.resolve("no-auths.json");
+        Files.writeString(configFile, config);
+
+        AuthStore store = AuthStore.newStore(List.of(configFile));
+
+        assertEquals("docker-credential-gh", store.getCredentialHelperBinary(ContainerRef.parse("ghcr.io/foo/bar")));
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "library/alpine",
+                "docker.io/library/alpine",
+                "index.docker.io/library/alpine",
+                "registry-1.docker.io/library/alpine"
+            })
+    void shouldFindDockerHubCredentialsStoredByDockerLogin(String ref) throws Exception {
+        // language=json
+        String config = """
+        { "auths": { "https://index.docker.io/v1/": { "auth": "dXNlcjpwYXNzd29yZA==" } } }
+        """;
+        Path configFile = tempDir.resolve("docker-login.json");
+        Files.writeString(configFile, config);
+
+        AuthStore.Credential credential =
+                AuthStore.newStore(List.of(configFile)).get(ContainerRef.parse(ref));
+
+        assertEquals(new AuthStore.Credential(USERNAME, PASSWORD), credential);
+    }
+
+    @Test
+    void shouldPreferTheDockerIoKeyAndKeepOtherRegistriesApart() throws Exception {
+        // language=json
+        String config = """
+        {
+            "auths": {
+                "https://index.docker.io/v1/": { "auth": "ZG9ja2VyOnBhc3N3b3Jk" },
+                "docker.io": { "auth": "dXNlcjpwYXNzd29yZA==" }
+            }
+        }
+        """;
+        Path configFile = tempDir.resolve("both-keys.json");
+        Files.writeString(configFile, config);
+        AuthStore store = AuthStore.newStore(List.of(configFile));
+
+        assertEquals(new AuthStore.Credential(USERNAME, PASSWORD), store.get(ContainerRef.parse("docker.io/foo/bar")));
+        assertNull(store.get(ContainerRef.parse("quay.io/foo/bar")));
+    }
+
+    @Test
+    void shouldFindTheDockerHubHelperUnderBothKeys() throws Exception {
+        for (String key : List.of("https://index.docker.io/v1/", "docker.io")) {
+            Path configFile = tempDir.resolve("hub-helper.json");
+            Files.writeString(configFile, "{ \"credHelpers\": { \"%s\": \"hub\" } }".formatted(key));
+
+            AuthStore store = AuthStore.newStore(List.of(configFile));
+
+            assertEquals(
+                    "docker-credential-hub", store.getCredentialHelperBinary(ContainerRef.parse("docker.io/foo/bar")));
+        }
     }
 
     @Test
