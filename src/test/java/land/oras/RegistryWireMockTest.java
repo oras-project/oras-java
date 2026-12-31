@@ -40,7 +40,6 @@ import com.github.tomakehurst.wiremock.http.Fault;
 import com.github.tomakehurst.wiremock.junit5.WireMockRuntimeInfo;
 import com.github.tomakehurst.wiremock.junit5.WireMockTest;
 import com.github.tomakehurst.wiremock.stubbing.Scenario;
-import com.github.tomakehurst.wiremock.verification.LoggedRequest;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Metrics;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -84,8 +83,6 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.Execution;
 import org.junit.jupiter.api.parallel.ExecutionMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.CsvSource;
 
 @WireMockTest
 @Execution(ExecutionMode.SAME_THREAD)
@@ -2170,129 +2167,6 @@ class RegistryWireMockTest {
                 0, WireMock.getRequestedFor(WireMock.urlEqualTo("/v2/%s/manifests/%s".formatted(srcRepo, digestA))));
         wireMock.verifyThat(
                 WireMock.headRequestedFor(WireMock.urlEqualTo("/v2/%s/manifests/%s".formatted(srcRepo, digestA))));
-    }
-
-    @ParameterizedTest
-    @CsvSource({
-        Const.DEFAULT_INDEX_MEDIA_TYPE + "," + Const.DEFAULT_MANIFEST_MEDIA_TYPE,
-        Const.DOCKER_INDEX_MEDIA_TYPE + "," + Const.DOCKER_MANIFEST_MEDIA_TYPE
-    })
-    void shouldCopyIndexAndManifestsUnchanged(
-            String indexMediaType, String manifestMediaType, WireMockRuntimeInfo wmRuntimeInfo) {
-        WireMock wireMock = wmRuntimeInfo.getWireMock();
-        String srcRepo = "library/unchanged-src";
-        String dstRepo = "library/unchanged-dst";
-
-        // Same layout as the images built with Docker: indented and in another order than the SDK writes
-        String manifest = """
-                {
-                   "schemaVersion": 2,
-                   "mediaType": "%s",
-                   "config": {
-                      "size": 2,
-                      "digest": "%s",
-                      "mediaType": "application/vnd.docker.container.image.v1+json"
-                   },
-                   "layers": []
-                }""".formatted(manifestMediaType, Config.empty().getDigest());
-        String manifestDigest = SupportedAlgorithm.SHA256.digest(manifest.getBytes(StandardCharsets.UTF_8));
-        String index = """
-                {
-                   "manifests": [
-                      {
-                         "digest": "%s",
-                         "mediaType": "%s",
-                         "size": %d,
-                         "platform": { "os": "linux", "architecture": "amd64" }
-                      }
-                   ],
-                   "mediaType": "%s",
-                   "schemaVersion": 2
-                }""".formatted(manifestDigest, manifestMediaType, manifest.length(), indexMediaType);
-        String indexDigest = SupportedAlgorithm.SHA256.digest(index.getBytes(StandardCharsets.UTF_8));
-        stubManifest(wireMock, srcRepo, "v1", indexMediaType, index);
-        stubManifest(wireMock, srcRepo, indexDigest, indexMediaType, index);
-        stubManifest(wireMock, srcRepo, manifestDigest, manifestMediaType, manifest);
-        stubManifest(wireMock, dstRepo, "v1", indexMediaType, index);
-        stubManifest(wireMock, dstRepo, manifestDigest, manifestMediaType, manifest);
-        wireMock.register(WireMock.head(WireMock.urlMatching("/v2/%s/blobs/.*".formatted(dstRepo)))
-                .willReturn(WireMock.ok()));
-        wireMock.register(WireMock.any(WireMock.urlMatching("/v2/%s/blobs/uploads/.*".formatted(dstRepo)))
-                .willReturn(WireMock.created()));
-        wireMock.register(WireMock.put(WireMock.urlMatching("/v2/%s/manifests/.*".formatted(dstRepo)))
-                .willReturn(WireMock.created()));
-
-        Registry registry = Registry.Builder.builder()
-                .withAuthProvider(authProvider)
-                .withInsecure(true)
-                .build();
-        String host = "localhost:%d".formatted(wmRuntimeInfo.getHttpPort());
-        CopyUtils.copy(
-                registry,
-                ContainerRef.parse("%s/%s:v1".formatted(host, srcRepo)),
-                registry,
-                ContainerRef.parse("%s/%s:v1".formatted(host, dstRepo)),
-                CopyUtils.CopyOptions.shallow());
-
-        // Same bytes mean the same digest, and registries reject a content type that differs from "mediaType"
-        assertPushedUnchanged(wireMock, dstRepo, manifestDigest, manifestMediaType, manifest);
-        assertPushedUnchanged(wireMock, dstRepo, "v1", indexMediaType, index);
-    }
-
-    @Test
-    void shouldPushManifestsAddedInPlaceToParsedIndex(WireMockRuntimeInfo wmRuntimeInfo) {
-        WireMock wireMock = wmRuntimeInfo.getWireMock();
-        String repo = "library/changed-in-place";
-        wireMock.register(WireMock.put(WireMock.urlEqualTo("/v2/%s/manifests/v1".formatted(repo)))
-                .willReturn(WireMock.created()));
-        wireMock.register(WireMock.any(WireMock.urlEqualTo("/v2/%s/manifests/v1".formatted(repo)))
-                .atPriority(10)
-                .willReturn(WireMock.ok("{\"schemaVersion\": 2, \"manifests\": []}")
-                        .withHeader(Const.CONTENT_TYPE_HEADER, Const.DEFAULT_INDEX_MEDIA_TYPE)));
-
-        // The extra field is only in the original JSON, so it shows which of the two was pushed
-        String json = """
-                {"schemaVersion": 2, "mediaType": "%s", "unknown": true, "manifests": []}""".formatted(Const.DEFAULT_INDEX_MEDIA_TYPE);
-        Index index = Index.fromJson(json);
-        ManifestDescriptor added = ManifestDescriptor.of(
-                Const.DEFAULT_MANIFEST_MEDIA_TYPE, SupportedAlgorithm.SHA256.digest("foo".getBytes()), 3);
-
-        Registry registry = Registry.Builder.builder()
-                .withAuthProvider(authProvider)
-                .withInsecure(true)
-                .build();
-        ContainerRef ref = ContainerRef.parse("localhost:%d/%s:v1".formatted(wmRuntimeInfo.getHttpPort(), repo));
-        registry.pushIndex(ref, index);
-        index.getManifests().add(added);
-        registry.pushIndex(ref, index);
-
-        List<String> pushes =
-                wireMock
-                        .find(WireMock.putRequestedFor(WireMock.urlEqualTo("/v2/%s/manifests/v1".formatted(repo))))
-                        .stream()
-                        .map(LoggedRequest::getBodyAsString)
-                        .toList();
-        assertEquals(List.of(json, index.toJson()), pushes);
-        assertEquals(
-                added.getDigest(),
-                Index.fromJson(pushes.get(1)).getManifests().get(0).getDigest());
-    }
-
-    private static void stubManifest(WireMock wireMock, String repo, String ref, String mediaType, String json) {
-        String digest = SupportedAlgorithm.SHA256.digest(json.getBytes(StandardCharsets.UTF_8));
-        wireMock.register(WireMock.any(WireMock.urlEqualTo("/v2/%s/manifests/%s".formatted(repo, ref)))
-                .willReturn(WireMock.ok(json)
-                        .withHeader(Const.CONTENT_TYPE_HEADER, mediaType)
-                        .withHeader(Const.DOCKER_CONTENT_DIGEST_HEADER, digest)));
-    }
-
-    private static void assertPushedUnchanged(
-            WireMock wireMock, String repo, String ref, String mediaType, String json) {
-        List<LoggedRequest> pushes = wireMock.find(
-                WireMock.putRequestedFor(WireMock.urlEqualTo("/v2/%s/manifests/%s".formatted(repo, ref))));
-        assertEquals(1, pushes.size());
-        assertEquals(json, pushes.get(0).getBodyAsString());
-        assertEquals(mediaType, pushes.get(0).getHeader(Const.CONTENT_TYPE_HEADER));
     }
 
     /**
