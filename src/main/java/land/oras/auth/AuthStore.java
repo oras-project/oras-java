@@ -372,7 +372,9 @@ public class AuthStore {
                 }
             }
             if (notFound) {
-                LOG.warn("Failed to get credential from helper for registry {}: no credential found", registry);
+                LOG.warn(
+                        "Failed to get credential from helper for registry {}: no credential found, enable debug logging for the helper output",
+                        registry);
             }
             return null;
         }
