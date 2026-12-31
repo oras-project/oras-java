@@ -24,6 +24,10 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -43,6 +47,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
+import org.slf4j.LoggerFactory;
 import uk.org.webcompere.systemstubs.environment.EnvironmentVariables;
 import uk.org.webcompere.systemstubs.properties.SystemProperties;
 
@@ -620,6 +625,51 @@ class AuthStoreTest {
                 assertEquals(credential, store.get(ContainerRef.parse(registry + "/foo/bar")));
             }
         }
+    }
+
+    /**
+     * The helper "missing" can't be run. The helper "a" can, and it has the listed keys.
+     */
+    @ParameterizedTest(name = "{0}")
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            the store has it         | "credHelpers": {"quay.io": "missing"}, "credsStore": "a" | quay.io     | quay.io     | a@quay.io     | missing
+            nobody has it            | "credHelpers": {"quay.io": "missing"}, "credsStore": "a" | quay.io     |             |               | missing not-found
+            one warning for each one | "credsStore": "missing"                                  | docker.io   |             |               | missing
+            no entry, then the store | "credHelpers": {"docker.io": "a"}, "credsStore": "a"     | docker.io   | https://index.docker.io/v1/ | a@https://index.docker.io/v1/ |
+            """)
+    void shouldWarnAboutHelpersThatCannotRun(
+            String name, String config, String registry, String keysOfA, String expectedUser, String expectedWarnings)
+            throws Exception {
+        assumeFalse(
+                System.getProperty("os.name").toLowerCase().contains("win"),
+                "Skipping test: the fake helper is a shell script");
+        Path a = fakeHelper("a", keysOfA, tempDir.resolve("calls"));
+        Path missing = tempDir.resolve("docker-credential-missing");
+        Logger logger = (Logger) LoggerFactory.getLogger(AuthStore.class);
+        ListAppender<ILoggingEvent> logs = new ListAppender<>();
+        logs.start();
+        logger.addAppender(logs);
+
+        try (MockedStatic<AuthStore> binaries = Mockito.mockStatic(AuthStore.class, Mockito.CALLS_REAL_METHODS)) {
+            binaries.when(() -> AuthStore.credentialHelperBinaryName("a")).thenReturn(a.toString());
+            binaries.when(() -> AuthStore.credentialHelperBinaryName("missing")).thenReturn(missing.toString());
+
+            AuthStore.Credential credential =
+                    storeOf("{ " + config + " }").get(ContainerRef.parse(registry + "/foo/bar"));
+
+            assertEquals(expectedUser, credential != null ? credential.username() : null);
+        } finally {
+            logger.detachAppender(logs);
+        }
+        List<String> warnings = logs.list.stream()
+                .filter(event -> event.getLevel() == Level.WARN)
+                .filter(event ->
+                        event.getThreadName().equals(Thread.currentThread().getName()))
+                .map(event -> event.getFormattedMessage().contains("docker-credential-missing' not found")
+                        ? "missing"
+                        : "not-found")
+                .toList();
+        assertEquals(expectedWarnings != null ? List.of(expectedWarnings.split(" ")) : List.of(), warnings);
     }
 
     private AuthStore storeOf(String config) throws Exception {

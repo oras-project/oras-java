@@ -28,6 +28,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -351,15 +352,32 @@ public class AuthStore {
          */
         private record HelperLookup(String suffix, String serverAddress) {}
 
+        /**
+         * A credential helper ran, but it has no credential for the server address.
+         */
+        private static final class CredentialNotFoundException extends OrasException {
+            private CredentialNotFoundException(String message) {
+                super(message);
+            }
+        }
+
         private static @Nullable Credential getFromCredentialHelpers(String registry, Set<HelperLookup> lookups) {
             String lastError = null;
+            Set<String> brokenHelpers = new HashSet<>();
             for (HelperLookup lookup : lookups) {
+                if (brokenHelpers.contains(lookup.suffix())) {
+                    continue;
+                }
                 try {
                     return getFromCredentialHelper(lookup.suffix(), lookup.serverAddress());
-                } catch (OrasException e) {
+                } catch (CredentialNotFoundException e) {
                     // The next one may have it
                     LOG.debug("No credential for '{}': {}", lookup.serverAddress(), e.getMessage());
                     lastError = e.getMessage();
+                } catch (OrasException e) {
+                    // Always tell, because the next one may answer with another account
+                    LOG.warn("Failed to get credential from helper for registry {}: {}", registry, e.getMessage());
+                    brokenHelpers.add(lookup.suffix());
                 }
             }
             if (lastError != null) {
@@ -391,7 +409,7 @@ public class AuthStore {
                     String stdout = new String(proc.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
                     String message = "Credential helper '%s' exited with code %d and error: '%s' and stdout '%s'."
                             .formatted(binary, exit, stderr.trim(), stdout.trim());
-                    throw new OrasException(message);
+                    throw new CredentialNotFoundException(message);
                 }
 
                 return JsonUtils.fromJson(proc.getInputStream(), CredentialHelperResponse.class)
