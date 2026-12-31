@@ -3131,6 +3131,47 @@ class RegistryWireMockTest {
     }
 
     @Test
+    void shouldNotTouchReferrersTagWhenManifestDoesNotMatchDigest(WireMockRuntimeInfo wmRuntimeInfo) {
+
+        String manifestDigest = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+        String otherManifest = Manifest.empty()
+                .withSubject(Subject.of(Const.DEFAULT_MANIFEST_MEDIA_TYPE, REFERRERS_SUBJECT_DIGEST, 2))
+                .toJson();
+        String existingIndex = """
+                {"schemaVersion":2,"mediaType":"application/vnd.oci.image.index.v1+json","manifests":\
+                [{"mediaType":"application/vnd.oci.image.manifest.v1+json",\
+                "artifactType":"application/vnd.example.signature","digest":"%s","size":2}]}""".formatted(manifestDigest);
+
+        WireMock wireMock = wmRuntimeInfo.getWireMock();
+        String manifestPath = "/v2/library/artifact-text/manifests/" + manifestDigest;
+        stubPushedManifest(wireMock, manifestDigest, Const.DEFAULT_MANIFEST_MEDIA_TYPE, otherManifest, false);
+        wireMock.register(WireMock.delete(WireMock.urlPathEqualTo(manifestPath))
+                .willReturn(WireMock.aResponse().withStatus(202)));
+        wireMock.register(
+                WireMock.get(WireMock.urlPathEqualTo("/v2/library/artifact-text/referrers/" + REFERRERS_SUBJECT_DIGEST))
+                        .willReturn(WireMock.notFound()));
+        wireMock.register(WireMock.get(WireMock.urlPathEqualTo(REFERRERS_FALLBACK_TAG_PATH))
+                .willReturn(WireMock.aResponse()
+                        .withStatus(200)
+                        .withHeader(Const.CONTENT_TYPE_HEADER, Const.DEFAULT_INDEX_MEDIA_TYPE)
+                        .withBody(existingIndex)));
+        wireMock.register(WireMock.put(WireMock.urlPathEqualTo(REFERRERS_FALLBACK_TAG_PATH))
+                .willReturn(WireMock.created()));
+
+        Registry registry = Registry.Builder.builder()
+                .withAuthProvider(authProvider)
+                .withInsecure(true)
+                .build();
+        ContainerRef ref = ContainerRef.parse("%s/library/artifact-text"
+                        .formatted(wmRuntimeInfo.getHttpBaseUrl().replace("http://", "")))
+                .withDigest(manifestDigest);
+
+        assertDoesNotThrow(() -> registry.deleteManifest(ref));
+        wireMock.verifyThat(1, WireMock.deleteRequestedFor(WireMock.urlPathEqualTo(manifestPath)));
+        wireMock.verifyThat(0, WireMock.putRequestedFor(WireMock.urlPathEqualTo(REFERRERS_FALLBACK_TAG_PATH)));
+    }
+
+    @Test
     void shouldLeaveReferrersTagUntouchedWhenNotAReferrersList(WireMockRuntimeInfo wmRuntimeInfo) {
 
         Manifest manifest = Manifest.empty()

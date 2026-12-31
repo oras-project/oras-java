@@ -767,6 +767,7 @@ public final class Registry extends OCI<ContainerRef> {
                     uri, Map.of(Const.ACCEPT_HEADER, Const.MANIFEST_ACCEPT_TYPE), Scopes.of(ref), authProvider);
             logResponse(response);
             handleError(response);
+            verifyPinnedDigest(ref, response.response().getBytes(StandardCharsets.UTF_8));
             String contentType = response.headers().get(Const.CONTENT_TYPE_HEADER.toLowerCase());
             return contentType != null && isIndexMediaType(contentType)
                     ? Index.fromJson(response.response()).getSubject()
