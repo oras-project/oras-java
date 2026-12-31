@@ -2239,6 +2239,45 @@ class RegistryWireMockTest {
         assertPushedUnchanged(wireMock, dstRepo, "v1", indexMediaType, index);
     }
 
+    @Test
+    void shouldPushManifestsAddedInPlaceToParsedIndex(WireMockRuntimeInfo wmRuntimeInfo) {
+        WireMock wireMock = wmRuntimeInfo.getWireMock();
+        String repo = "library/changed-in-place";
+        wireMock.register(WireMock.put(WireMock.urlEqualTo("/v2/%s/manifests/v1".formatted(repo)))
+                .willReturn(WireMock.created()));
+        wireMock.register(WireMock.any(WireMock.urlEqualTo("/v2/%s/manifests/v1".formatted(repo)))
+                .atPriority(10)
+                .willReturn(WireMock.ok("{\"schemaVersion\": 2, \"manifests\": []}")
+                        .withHeader(Const.CONTENT_TYPE_HEADER, Const.DEFAULT_INDEX_MEDIA_TYPE)));
+
+        // The extra field is only in the original JSON, so it shows which of the two was pushed
+        String json = """
+                {"schemaVersion": 2, "mediaType": "%s", "unknown": true, "manifests": []}""".formatted(Const.DEFAULT_INDEX_MEDIA_TYPE);
+        Index index = Index.fromJson(json);
+        ManifestDescriptor added = ManifestDescriptor.of(
+                Const.DEFAULT_MANIFEST_MEDIA_TYPE, SupportedAlgorithm.SHA256.digest("foo".getBytes()), 3);
+
+        Registry registry = Registry.Builder.builder()
+                .withAuthProvider(authProvider)
+                .withInsecure(true)
+                .build();
+        ContainerRef ref = ContainerRef.parse("localhost:%d/%s:v1".formatted(wmRuntimeInfo.getHttpPort(), repo));
+        registry.pushIndex(ref, index);
+        index.getManifests().add(added);
+        registry.pushIndex(ref, index);
+
+        List<String> pushes =
+                wireMock
+                        .find(WireMock.putRequestedFor(WireMock.urlEqualTo("/v2/%s/manifests/v1".formatted(repo))))
+                        .stream()
+                        .map(LoggedRequest::getBodyAsString)
+                        .toList();
+        assertEquals(List.of(json, index.toJson()), pushes);
+        assertEquals(
+                added.getDigest(),
+                Index.fromJson(pushes.get(1)).getManifests().get(0).getDigest());
+    }
+
     private static void stubManifest(WireMock wireMock, String repo, String ref, String mediaType, String json) {
         String digest = SupportedAlgorithm.SHA256.digest(json.getBytes(StandardCharsets.UTF_8));
         wireMock.register(WireMock.any(WireMock.urlEqualTo("/v2/%s/manifests/%s".formatted(repo, ref)))

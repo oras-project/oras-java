@@ -807,8 +807,11 @@ public final class Registry extends OCI<ContainerRef> {
             return copyForNewTransport(ref.getRegistry(), false).pushIndex(ref, index);
         }
         URI uri = URI.create("%s://%s".formatted(getScheme(), ref.getManifestsPath(this)));
-        // Push the original JSON of an index that was read from somewhere, so that its digest stays the same
-        String indexJson = index.getJson() != null ? index.getJson() : index.toJson();
+        // Push the original JSON of an index that was read from somewhere, so that its digest stays the same.
+        // The list of manifests can be changed in place, so check that the JSON still describes this index
+        String originalJson = index.getJson();
+        String indexJson =
+                originalJson != null && index.equals(Index.fromJson(originalJson)) ? originalJson : index.toJson();
         byte[] indexData = indexJson.getBytes(StandardCharsets.UTF_8);
         String mediaType = index.getMediaType() != null ? index.getMediaType() : Const.DEFAULT_INDEX_MEDIA_TYPE;
         LOG.debug("Index data to push: {}", indexJson);
