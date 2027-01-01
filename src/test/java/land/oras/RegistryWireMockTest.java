@@ -2665,6 +2665,48 @@ class RegistryWireMockTest {
     }
 
     @Test
+    void shouldFilterReferrersWhenRegistryDoesNot(WireMockRuntimeInfo wmRuntimeInfo) {
+        String path = "/v2/library/test/referrers/" + REFERRERS_SUBJECT_DIGEST;
+        String digestA = "sha256:" + "a".repeat(64);
+        String digestB = "sha256:" + "b".repeat(64);
+        String page = """
+                {"mediaType":"application/vnd.oci.image.index.v1+json","manifests":\
+                [{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"%s","size":1,\
+                "artifactType":"%s"}]}""";
+
+        // No OCI-Filters-Applied header: the registry ignores the artifactType parameter
+        WireMock wireMock = wmRuntimeInfo.getWireMock();
+        wireMock.register(WireMock.get(WireMock.urlPathEqualTo(path))
+                .withQueryParam("last", WireMock.absent())
+                .willReturn(WireMock.okJson(page.formatted(digestA, "application/xml"))
+                        .withHeader("Link", "<" + path + "?last=" + digestA + ">; rel=\"next\"")));
+        wireMock.register(WireMock.get(WireMock.urlPathEqualTo(path))
+                .withQueryParam("last", WireMock.equalTo(digestA))
+                .willReturn(WireMock.okJson(page.formatted(digestB, "application/vnd.example.report"))));
+        String singlePagePath = "/v2/library/single/referrers/" + REFERRERS_SUBJECT_DIGEST;
+        wireMock.register(WireMock.get(WireMock.urlPathEqualTo(singlePagePath))
+                .willReturn(WireMock.okJson(page.formatted(digestA, "application/xml"))));
+
+        Registry registry = Registry.Builder.builder()
+                .withAuthProvider(authProvider)
+                .withInsecure(true)
+                .build();
+        String host = "localhost:" + wmRuntimeInfo.getHttpPort();
+        ArtifactType reportType = ArtifactType.from("application/vnd.example.report");
+
+        ContainerRef single = ContainerRef.parse(host + "/library/single").withDigest(REFERRERS_SUBJECT_DIGEST);
+        assertEquals(List.of(), registry.getReferrers(single, reportType).getManifests());
+        assertEquals(1, registry.getReferrers(single, null).getManifests().size());
+
+        ContainerRef paged = ContainerRef.parse(host + "/library/test").withDigest(REFERRERS_SUBJECT_DIGEST);
+        assertEquals(
+                List.of(digestB),
+                registry.getReferrers(paged, reportType).getManifests().stream()
+                        .map(ManifestDescriptor::getDigest)
+                        .toList());
+    }
+
+    @Test
     void shouldFallbackToReferrersTagSchemaWhenReferrersApiUnavailable(WireMockRuntimeInfo wmRuntimeInfo) {
 
         String digest = "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";

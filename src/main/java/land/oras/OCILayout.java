@@ -544,13 +544,31 @@ public final class OCILayout extends OCI<LayoutRef> {
             if (describable.getSubject() != null) {
                 Subject subject = describable.getSubject();
                 String subjectDigest = subject.getDigest();
-                if (subjectDigest.equals(currentDescriptorDigest)) {
+                if (subjectDigest.equals(currentDescriptorDigest) && hasArtifactType(describable, artifactType)) {
                     LOG.info("Subject with digest {} found for manifest: {}", subjectDigest, digest);
                     manifestDescriptors.add(manifestDescriptor);
                 }
             }
         }
         return Referrers.from(manifestDescriptors);
+    }
+
+    /**
+     * Check the artifact type of a manifest or index. This reads the content and not the descriptor in
+     * {@code index.json}, where the artifact type is optional.
+     * @param describable The manifest or index
+     * @param artifactType The expected artifact type, or null to accept any
+     * @return True if the artifact type matches
+     */
+    private static boolean hasArtifactType(Describable describable, @Nullable ArtifactType artifactType) {
+        if (artifactType == null) {
+            return true;
+        }
+        if (describable instanceof Manifest manifest) {
+            return artifactType.equals(manifest.getArtifactType());
+        }
+        return describable instanceof Index index
+                && artifactType.getMediaType().equals(index.getArtifactTypeAsString());
     }
 
     /**
