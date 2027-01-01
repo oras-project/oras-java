@@ -29,6 +29,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Base64;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import land.oras.exception.OrasException;
@@ -47,6 +48,7 @@ import org.jspecify.annotations.Nullable;
     Const.JSON_PROPERTY_MEDIA_TYPE,
     Const.JSON_PROPERTY_DIGEST,
     Const.JSON_PROPERTY_SIZE,
+    Const.JSON_PROPERTY_URLS,
     Const.JSON_PROPERTY_ANNOTATIONS,
     Const.JSON_PROPERTY_DATA
 })
@@ -63,16 +65,23 @@ public final class Layer extends Descriptor {
      */
     private final @Nullable Path blobPath;
 
+    /**
+     * The alternate locations of the content. Might be null if not specified
+     */
+    private final @Nullable List<String> urls;
+
     @JsonCreator
     private Layer(
             @JsonProperty(Const.JSON_PROPERTY_MEDIA_TYPE) String mediaType,
             @JsonProperty(Const.JSON_PROPERTY_DIGEST) String digest,
             @JsonProperty(Const.JSON_PROPERTY_SIZE) @Nullable Long size,
             @JsonProperty(Const.JSON_PROPERTY_DATA) @Nullable String data,
-            @JsonProperty(Const.JSON_PROPERTY_ANNOTATIONS) @Nullable Map<String, String> annotations) {
+            @JsonProperty(Const.JSON_PROPERTY_ANNOTATIONS) @Nullable Map<String, String> annotations,
+            @JsonProperty(Const.JSON_PROPERTY_URLS) @Nullable List<String> urls) {
         super(digest, size, mediaType, annotations, null, null, null);
         this.data = data;
         this.blobPath = null;
+        this.urls = urls != null ? List.copyOf(urls) : null;
     }
 
     /**
@@ -91,7 +100,7 @@ public final class Layer extends Descriptor {
             @Nullable String data,
             String registry,
             @Nullable Map<String, String> annotations) {
-        this(mediaType, digest, size, data, annotations);
+        this(mediaType, digest, size, data, annotations, null);
         this.registry = registry;
     }
 
@@ -106,18 +115,25 @@ public final class Layer extends Descriptor {
         super(digest, size, mediaType, annotations, null, null, null);
         this.data = null;
         this.blobPath = blobPath;
+        this.urls = null;
     }
 
     /**
      * Constructor that copies a layer, keeping its inline data or blob path
      * @param source The layer to copy
      * @param mediaType The media type
+     * @param urls The alternate locations of the content
      * @param annotations The annotations
      */
-    private Layer(Layer source, @Nullable String mediaType, @Nullable Map<String, String> annotations) {
+    private Layer(
+            Layer source,
+            @Nullable String mediaType,
+            @Nullable List<String> urls,
+            @Nullable Map<String, String> annotations) {
         super(source.digest, source.size, mediaType, annotations, null, null, null);
         this.data = source.data;
         this.blobPath = source.blobPath;
+        this.urls = urls != null ? List.copyOf(urls) : null;
     }
 
     /**
@@ -138,12 +154,21 @@ public final class Layer extends Descriptor {
     }
 
     /**
+     * Get the alternate locations of the content, in order. They are metadata only and never fetched by this SDK
+     * @return The unmodifiable list of URLs or null if not specified
+     */
+    @JsonInclude(JsonInclude.Include.NON_EMPTY)
+    public @Nullable List<String> getUrls() {
+        return urls;
+    }
+
+    /**
      * Create a new layer with annotations
      * @param annotations The annotations
      * @return The new layer
      */
     public Layer withAnnotations(Map<String, String> annotations) {
-        return new Layer(this, mediaType, annotations);
+        return new Layer(this, mediaType, urls, annotations);
     }
 
     /**
@@ -152,7 +177,16 @@ public final class Layer extends Descriptor {
      * @return The new layer
      */
     public Layer withMediaType(String mediaType) {
-        return new Layer(this, mediaType, annotations);
+        return new Layer(this, mediaType, urls, annotations);
+    }
+
+    /**
+     * Create a new layer with the alternate locations of the content
+     * @param urls The ordered list of URLs or null to remove them
+     * @return The new layer
+     */
+    public Layer withUrls(@Nullable List<String> urls) {
+        return new Layer(this, mediaType, urls, annotations);
     }
 
     /**
@@ -231,7 +265,7 @@ public final class Layer extends Descriptor {
      * @return The layer
      */
     public static Layer fromDigest(String digest, long size) {
-        return new Layer(Const.DEFAULT_EMPTY_MEDIA_TYPE, digest, size, (String) null, Map.of());
+        return new Layer(Const.DEFAULT_EMPTY_MEDIA_TYPE, digest, size, null, Map.of(), null);
     }
 
     /**
@@ -244,7 +278,8 @@ public final class Layer extends Descriptor {
                 "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
                 2L,
                 "e30=",
-                Map.of());
+                Map.of(),
+                null);
     }
 
     @Override

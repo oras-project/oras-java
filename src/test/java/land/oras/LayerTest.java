@@ -24,9 +24,12 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import land.oras.utils.SupportedAlgorithm;
 import org.junit.jupiter.api.Test;
@@ -155,6 +158,51 @@ class LayerTest {
     }
 
     @Test
+    void shouldKeepUrlsOnCopies() {
+        String json = layerWithUrls("[\"https://example.org/b\",\"https://example.org/a\"]");
+        List<String> urls = List.of("https://example.org/b", "https://example.org/a");
+        Layer layer = Layer.fromJson(json);
+        assertEquals(urls, layer.getUrls());
+        assertEquals(json, layer.toJson());
+
+        Layer copy = layer.withMediaType("text/plain");
+        assertEquals(urls, copy.getUrls());
+        assertEquals(json.replace("application/octet-stream", "text/plain"), copy.toJson());
+        assertEquals(urls, layer.withAnnotations(Map.of("foo", "bar")).getUrls());
+        assertNotEquals(layer, layer.withUrls(null));
+    }
+
+    @Test
+    void shouldKeepUrlsInManifest() {
+        String json = layerWithUrls("[\"https://example.org/content\"]");
+        Manifest manifest = Manifest.empty().withLayers(List.of(Layer.fromJson(json)));
+        Manifest parsed = Manifest.fromJson(manifest.toJson());
+        assertEquals(json, parsed.getLayers().get(0).toJson());
+    }
+
+    @Test
+    void shouldSetAndRemoveUrls() {
+        Layer layer = Layer.empty();
+        List<String> urls = new ArrayList<>(List.of("https://example.org/content"));
+        Layer withUrls = layer.withUrls(urls);
+        urls.clear();
+        List<String> actual = withUrls.getUrls();
+        assertEquals(List.of("https://example.org/content"), actual);
+        assertThrows(UnsupportedOperationException.class, () -> actual.add("https://example.org/other"));
+        assertEquals(layer.getData(), withUrls.getData());
+        assertNull(layer.getUrls());
+        assertEquals(layer, withUrls.withUrls(null));
+    }
+
+    @Test
+    void shouldNotSerializeUnspecifiedUrls() {
+        Layer layer = Layer.fromJson(sampleLayer());
+        assertNull(layer.getUrls());
+        assertEquals(sampleLayer(), layer.withMediaType(layer.getMediaType()).toJson());
+        assertEquals(sampleLayer(), layer.withUrls(List.of()).toJson());
+    }
+
+    @Test
     void testEqualsAndHashCode() {
         // Empty
         Layer empty1 = Layer.empty();
@@ -182,6 +230,11 @@ class LayerTest {
         assertEquals(
                 "{\"mediaType\":\"application/vnd.oci.image.layer.v1.tar+gzip\",\"digest\":\"sha256:abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890\",\"size\":32654}",
                 json);
+    }
+
+    private String layerWithUrls(String urls) {
+        return "{\"mediaType\":\"application/octet-stream\",\"digest\":\"sha256:abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890\",\"size\":1,\"urls\":%s}"
+                .formatted(urls);
     }
 
     private String emptyLayer() {

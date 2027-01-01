@@ -33,7 +33,7 @@ Descriptor
 └── Index     schemaVersion, manifests (List<ManifestDescriptor>)
 ```
 
-Shared fields: `mediaType`, `digest`, `size`, `artifactType`, `annotations`. `Layer` and `Config` also have `data` (inline base64 content).
+Shared fields: `mediaType`, `digest`, `size`, `artifactType`, `annotations`. `Layer` and `Config` also have `data` (inline base64 content). `Layer` also has `urls` (alternate content locations, metadata only, never fetched).
 
 Other models, not `Descriptor` subtypes:
 
