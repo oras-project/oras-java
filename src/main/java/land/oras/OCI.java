@@ -553,7 +553,9 @@ public abstract sealed class OCI<T extends Ref<@NonNull T>> permits Registry, OC
     public abstract Descriptor getDescriptor(T ref);
 
     /**
-     * Probe a descriptor. Typically used to get digest, size and media type without the content
+     * Probe a descriptor. Typically used to get digest, size and media type without the content.
+     * For a registry, the size is the one advertised by the {@code Content-Length} header. It is {@code null} when
+     * the header is missing, and an {@link land.oras.exception.OrasException} is thrown when it is malformed.
      * @param ref The ref
      * @return The descriptor
      */
