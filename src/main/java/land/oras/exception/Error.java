@@ -27,9 +27,10 @@ import org.jspecify.annotations.Nullable;
 /**
  * An error object for OCI API
  * @param code The error code
- * @param message The error message
- * @param details The error details
+ * @param message The error message, which registries may omit
+ * @param details The error details. A detail that is not a string is kept as its JSON representation
  */
 @NullMarked
 @OrasModel
-public record Error(String code, String message, @Nullable String details) {}
+public record Error(
+        String code, @Nullable String message, @Nullable String details) {}

@@ -20,6 +20,8 @@
 
 package land.oras.exception;
 
+import java.util.Locale;
+import java.util.Map;
 import land.oras.auth.HttpClient;
 import land.oras.utils.Const;
 import land.oras.utils.JsonUtils;
@@ -27,6 +29,7 @@ import org.jspecify.annotations.NullMarked;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import tools.jackson.databind.JsonNode;
 
 /**
  * Exception for ORAS
@@ -63,11 +66,10 @@ public class OrasException extends RuntimeException {
      */
     public OrasException(HttpClient.ResponseWrapper<String> response) {
         this("Response code: " + response.statusCode());
-        String contentType = response.headers().getOrDefault(Const.CONTENT_TYPE_HEADER, "");
+        this.statusCode = response.statusCode();
         try {
-            this.statusCode = response.statusCode();
-            if (contentType.contains(Const.DEFAULT_JSON_MEDIA_TYPE)) {
-                this.error = JsonUtils.fromJson(response.response(), Error.class);
+            if (isJson(response.headers())) {
+                this.error = parseError(JsonUtils.fromJson(response.response(), JsonNode.class));
                 LOG.debug("Parsed error response: {}", error);
             } else {
                 LOG.debug("Response content type is not JSON, cannot parse error response");
@@ -97,8 +99,8 @@ public class OrasException extends RuntimeException {
     }
 
     /**
-     * Get the error
-     * @return The error
+     * Get the error returned by the registry. If the registry returned several errors, this is the first one.
+     * @return The error or null if the response did not contain a valid error
      */
     public @Nullable Error getError() {
         return error;
@@ -113,5 +115,46 @@ public class OrasException extends RuntimeException {
             return -1;
         }
         return statusCode;
+    }
+
+    private static boolean isJson(Map<String, String> headers) {
+        return headers.entrySet().stream()
+                .filter(header -> Const.CONTENT_TYPE_HEADER.equalsIgnoreCase(header.getKey()))
+                .anyMatch(header -> header.getValue().toLowerCase(Locale.ROOT).contains(Const.DEFAULT_JSON_MEDIA_TYPE));
+    }
+
+    /**
+     * Parse the errors array defined by the distribution spec, or a single error object
+     * @param body The response body
+     * @return The first valid error or null if there is none
+     */
+    private static @Nullable Error parseError(JsonNode body) {
+        JsonNode errors = body.path("errors");
+        if (!errors.isArray()) {
+            return toError(body);
+        }
+        for (JsonNode node : errors) {
+            Error error = toError(node);
+            if (error != null) {
+                return error;
+            }
+        }
+        return null;
+    }
+
+    private static @Nullable Error toError(JsonNode node) {
+        String code = toText(node.path("code"));
+        if (code == null) {
+            return null;
+        }
+        JsonNode detail = node.has("detail") ? node.path("detail") : node.path("details");
+        return new Error(code, toText(node.path("message")), toText(detail));
+    }
+
+    private static @Nullable String toText(JsonNode node) {
+        if (node.isMissingNode() || node.isNull()) {
+            return null;
+        }
+        return node.isString() ? node.stringValue() : node.toString();
     }
 }
