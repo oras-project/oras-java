@@ -717,10 +717,11 @@ public final class Registry extends OCI<ContainerRef> {
         HttpClient.ResponseWrapper<String> response = client.get(
                 uri, Map.of(Const.ACCEPT_HEADER, Const.DEFAULT_INDEX_MEDIA_TYPE), Scopes.of(fallbackRef), authProvider);
         logResponse(response);
-        if (response.statusCode() >= 400) {
+        if (response.statusCode() == 404) {
             // No referrers tag either: assume there are no referrers for this digest
             return Referrers.from(List.of());
         }
+        handleError(response);
         String contentType = response.headers().get(Const.CONTENT_TYPE_HEADER.toLowerCase());
         if (contentType == null || !isIndexMediaType(contentType)) {
             // Not a valid image index: assume there are no referrers for this digest
