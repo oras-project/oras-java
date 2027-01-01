@@ -72,6 +72,7 @@ import land.oras.auth.NoAuthProvider;
 import land.oras.auth.RegistriesConf;
 import land.oras.auth.Scopes;
 import land.oras.auth.UsernamePasswordProvider;
+import land.oras.exception.Error;
 import land.oras.exception.OrasException;
 import land.oras.utils.Const;
 import land.oras.utils.ExtractionLimits;
@@ -4015,6 +4016,42 @@ class RegistryWireMockTest {
         OrasException exception = assertThrows(OrasException.class, () -> registry.pushManifest(ref, manifest));
         assertTrue(exception.getMessage().contains(expectedMessage), "Unexpected message: " + exception.getMessage());
         wireMock.verifyThat(0, WireMock.putRequestedFor(WireMock.urlPathEqualTo(referrersTagPath)));
+    }
+
+    @Test
+    void shouldExposeDistributionError(WireMockRuntimeInfo wmRuntimeInfo) {
+        OrasException exception = getTagsError(
+                wmRuntimeInfo,
+                Const.DEFAULT_JSON_MEDIA_TYPE,
+                "{\"errors\":[{\"code\":\"NAME_UNKNOWN\",\"message\":\"unknown repository\",\"detail\":{\"name\":\"library/test\"}}]}");
+        assertEquals(404, exception.getStatusCode());
+        assertEquals(
+                new Error("NAME_UNKNOWN", "unknown repository", "{\"name\":\"library/test\"}"), exception.getError());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"text/plain, not found", "application/json, not found"})
+    void shouldKeepStatusWithoutDistributionError(String contentType, String body, WireMockRuntimeInfo wmRuntimeInfo) {
+        OrasException exception = getTagsError(wmRuntimeInfo, contentType, body);
+        assertEquals(404, exception.getStatusCode());
+        assertNull(exception.getError());
+    }
+
+    private OrasException getTagsError(WireMockRuntimeInfo wmRuntimeInfo, String contentType, String body) {
+        wmRuntimeInfo
+                .getWireMock()
+                .register(WireMock.get(WireMock.urlPathEqualTo("/v2/library/test/tags/list"))
+                        .willReturn(WireMock.aResponse()
+                                .withStatus(404)
+                                .withHeader(Const.CONTENT_TYPE_HEADER, contentType)
+                                .withBody(body)));
+        Registry registry = Registry.Builder.builder()
+                .withAuthProvider(authProvider)
+                .withInsecure(true)
+                .build();
+        ContainerRef ref = ContainerRef.parse(
+                "%s/library/test".formatted(wmRuntimeInfo.getHttpBaseUrl().replace("http://", "")));
+        return assertThrows(OrasException.class, () -> registry.getTags(ref));
     }
 
     /**
