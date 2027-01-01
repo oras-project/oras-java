@@ -617,7 +617,7 @@ public abstract sealed class OCI<T extends Ref<@NonNull T>> permits Registry, OC
     /**
      * Get the referrers of a container
      * @param ref The ref
-     * @param artifactType The optional artifact type
+     * @param artifactType The artifact type of the referrers to return, or null to return all of them
      * @return The referrers
      */
     public abstract Referrers getReferrers(T ref, @Nullable ArtifactType artifactType);

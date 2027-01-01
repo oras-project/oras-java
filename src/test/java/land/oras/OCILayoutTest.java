@@ -942,6 +942,62 @@ class OCILayoutTest {
     }
 
     @Test
+    void shouldFilterReferrersByArtifactType() throws IOException {
+        Path path = layoutPath.resolve("shouldFilterReferrersByArtifactType");
+        OCILayout ociLayout = OCILayout.Builder.builder().defaults(path).build();
+        LayoutRef ref = LayoutRef.of(ociLayout, "subject");
+        ArtifactType reportType = ArtifactType.from("application/vnd.example.report");
+        ArtifactType indexType = ArtifactType.from("application/vnd.example.index");
+
+        Subject subject =
+                ociLayout.pushManifest(ref, Manifest.empty()).getDescriptor().toSubject();
+        String report = ociLayout
+                .pushManifest(
+                        ref.withTag("report"),
+                        Manifest.empty().withArtifactType(reportType).withSubject(subject))
+                .getDescriptor()
+                .getDigest();
+        // Without an artifact type, the config media type is used
+        String untyped = ociLayout
+                .pushManifest(ref.withTag("untyped"), Manifest.empty().withSubject(subject))
+                .getDescriptor()
+                .getDigest();
+        String index = ociLayout
+                .pushIndex(
+                        ref.withTag("index"),
+                        Index.fromManifests(List.of())
+                                .withArtifactType(indexType)
+                                .withSubject(subject))
+                .getDescriptor()
+                .getDigest();
+        ociLayout.pushIndex(
+                ref.withTag("untyped-index"), Index.fromManifests(List.of()).withSubject(subject));
+
+        // The artifact type is optional in the descriptors of index.json
+        Path indexPath = path.resolve(Const.OCI_LAYOUT_INDEX);
+        Index root = Index.fromPath(indexPath);
+        Files.writeString(
+                indexPath,
+                Index.fromManifests(root.getManifests().stream()
+                                .map(d -> d.withArtifactType(null))
+                                .toList())
+                        .toJson());
+
+        assertEquals(4, ociLayout.getReferrers(ref, null).getManifests().size());
+        assertEquals(List.of(report), referrerDigests(ociLayout, ref, reportType));
+        assertEquals(List.of(index), referrerDigests(ociLayout, ref, indexType));
+        assertEquals(
+                List.of(untyped), referrerDigests(ociLayout, ref, ArtifactType.from(Const.DEFAULT_EMPTY_MEDIA_TYPE)));
+        assertEquals(List.of(), referrerDigests(ociLayout, ref, ArtifactType.from("application/xml")));
+    }
+
+    private static List<String> referrerDigests(OCILayout ociLayout, LayoutRef ref, ArtifactType artifactType) {
+        return ociLayout.getReferrers(ref, artifactType).getManifests().stream()
+                .map(ManifestDescriptor::getDigest)
+                .toList();
+    }
+
+    @Test
     void shouldGetReferrers() throws IOException {
 
         Path extractDir1 = extractDir.resolve("shouldGetReferrers");

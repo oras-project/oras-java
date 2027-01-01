@@ -667,7 +667,7 @@ public final class Registry extends OCI<ContainerRef> {
         Referrers page = JsonUtils.fromJson(response.response(), Referrers.class);
         URI nextUri = nextReferrersUri(uri, response);
         if (nextUri == null) {
-            return page;
+            return Referrers.from(filterByArtifactType(page.getManifests(), artifactType));
         }
         // Follow pagination links, accumulating all referrers, guarded against unbounded loops.
         List<ManifestDescriptor> allManifests = new ArrayList<>(page.getManifests());
@@ -685,7 +685,23 @@ public final class Registry extends OCI<ContainerRef> {
             allManifests.addAll(nextPage.getManifests());
             nextUri = nextReferrersUri(nextUri, nextResponse);
         }
-        return Referrers.from(allManifests);
+        return Referrers.from(filterByArtifactType(allManifests, artifactType));
+    }
+
+    /**
+     * Keep the referrers with the given artifact type. Registries are allowed to ignore the artifactType query parameter.
+     * @param manifests The referrers
+     * @param artifactType The artifact type, or null to keep all referrers
+     * @return The matching referrers
+     */
+    private static List<ManifestDescriptor> filterByArtifactType(
+            List<ManifestDescriptor> manifests, @Nullable ArtifactType artifactType) {
+        if (artifactType == null) {
+            return manifests;
+        }
+        return manifests.stream()
+                .filter(manifest -> artifactType.getMediaType().equals(manifest.getArtifactType()))
+                .toList();
     }
 
     /**
@@ -710,13 +726,8 @@ public final class Registry extends OCI<ContainerRef> {
             // Not a valid image index: assume there are no referrers for this digest
             return Referrers.from(List.of());
         }
-        List<ManifestDescriptor> manifests = Index.fromJson(response.response()).getManifests();
-        if (artifactType != null) {
-            manifests = manifests.stream()
-                    .filter(manifest -> artifactType.getMediaType().equals(manifest.getArtifactType()))
-                    .toList();
-        }
-        return Referrers.from(manifests);
+        return Referrers.from(
+                filterByArtifactType(Index.fromJson(response.response()).getManifests(), artifactType));
     }
 
     /**
@@ -1894,10 +1905,6 @@ public final class Registry extends OCI<ContainerRef> {
         try {
             Referrers referrers = getReferrers(digestRef, ArtifactType.from(Const.SIGSTORE_BUNDLE_MEDIA_TYPE));
             for (ManifestDescriptor referrer : referrers.getManifests()) {
-                // Some registries ignore the artifactType filter
-                if (!Const.SIGSTORE_BUNDLE_MEDIA_TYPE.equals(referrer.getArtifactType())) {
-                    continue;
-                }
                 Descriptor descriptor = getDescriptor(digestRef.withDigest(referrer.getDigest()));
                 Manifest signatureManifest = Manifest.fromJson(descriptor.getJson());
                 for (Layer layer : signatureManifest.getLayers()) {
