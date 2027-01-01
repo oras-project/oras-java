@@ -1155,7 +1155,7 @@ public final class Registry extends OCI<ContainerRef> {
         if (response.statusCode() == 202) {
             String location = response.headers().get(Const.LOCATION_HEADER.toLowerCase());
             URI uploadURI = createLocationWithDigest(
-                    resolveUploadLocation(ref, location).toString(), digest);
+                    resolveUploadLocation(ref, uri, location).toString(), digest);
             LOG.debug("Location header: {}", uploadURI);
 
             response = client.upload(
@@ -1209,7 +1209,7 @@ public final class Registry extends OCI<ContainerRef> {
         }
         String location = response.headers().get(Const.LOCATION_HEADER.toLowerCase());
         URI uploadURI = createLocationWithDigest(
-                resolveUploadLocation(containerRef, location).toString(), digest);
+                resolveUploadLocation(containerRef, uri, location).toString(), digest);
         LOG.debug("Location header: {}", uploadURI);
 
         response = client.upload(
@@ -1265,7 +1265,7 @@ public final class Registry extends OCI<ContainerRef> {
         if (response.statusCode() == 202) {
             String location = response.headers().get(Const.LOCATION_HEADER.toLowerCase());
             URI uploadURI = createLocationWithDigest(
-                    resolveUploadLocation(ref, location).toString(), digest);
+                    resolveUploadLocation(ref, uri, location).toString(), digest);
 
             LOG.debug("Location header: {}", uploadURI);
             response = client.put(
@@ -1310,7 +1310,7 @@ public final class Registry extends OCI<ContainerRef> {
             LOG.info("Blob already exists: {}", digest);
             return Layer.fromFile(blob, ref.getAlgorithm());
         }
-        String location = initiateChunkedUpload(ref);
+        URI location = initiateChunkedUpload(ref);
         try (InputStream is = Files.newInputStream(blob)) {
             long totalSize = Files.size(blob);
             location = uploadChunks(ref, is, totalSize, chunkSize, location);
@@ -1350,13 +1350,13 @@ public final class Registry extends OCI<ContainerRef> {
             LOG.info("Blob already exists: {}", digest);
             return Layer.fromDigest(digest, totalSize);
         }
-        String location = initiateChunkedUpload(ref);
+        URI location = initiateChunkedUpload(ref);
         location = uploadChunks(ref, stream, totalSize, chunkSize, location);
         finalizeChunkedUpload(ref, location, digest);
         return Layer.fromDigest(digest, totalSize);
     }
 
-    private String initiateChunkedUpload(ContainerRef ref) {
+    private URI initiateChunkedUpload(ContainerRef ref) {
         URI uri = URI.create("%s://%s".formatted(getScheme(), ref.getBlobsUploadPath(this)));
         HttpClient.ResponseWrapper<String> response = client.post(
                 uri,
@@ -1369,12 +1369,12 @@ public final class Registry extends OCI<ContainerRef> {
             throw new OrasException(
                     "Failed to initiate chunked blob upload: status %d".formatted(response.statusCode()));
         }
-        URI location = resolveUploadLocation(ref, response.headers().get(Const.LOCATION_HEADER.toLowerCase()));
+        URI location = resolveUploadLocation(ref, uri, response.headers().get(Const.LOCATION_HEADER.toLowerCase()));
         LOG.debug("Chunked upload session location: {}", location);
-        return location.toString();
+        return location;
     }
 
-    private String uploadChunks(ContainerRef ref, InputStream stream, long totalSize, long chunkSize, String location) {
+    private URI uploadChunks(ContainerRef ref, InputStream stream, long totalSize, long chunkSize, URI location) {
         long offset = 0;
         byte[] buffer = new byte[(int) Math.min(chunkSize, Integer.MAX_VALUE)];
         try {
@@ -1388,9 +1388,8 @@ public final class Registry extends OCI<ContainerRef> {
                 long rangeEnd = offset + read - 1;
                 String contentRange = "%d-%d".formatted(offset, rangeEnd);
                 final byte[] chunk = Arrays.copyOf(buffer, read);
-                URI patchUri = URI.create(location);
                 HttpClient.ResponseWrapper<String> patchResponse = client.patch(
-                        patchUri,
+                        location,
                         read,
                         Map.of(
                                 Const.CONTENT_TYPE_HEADER,
@@ -1408,7 +1407,7 @@ public final class Registry extends OCI<ContainerRef> {
                 // The registry MAY return a new location after each PATCH
                 String newLocation = patchResponse.headers().get(Const.LOCATION_HEADER.toLowerCase());
                 if (newLocation != null && !newLocation.isBlank()) {
-                    location = resolveUploadLocation(ref, newLocation).toString();
+                    location = resolveUploadLocation(ref, location, newLocation);
                     LOG.debug("Chunked upload location updated: {}", location);
                 }
                 offset += read;
@@ -1420,9 +1419,8 @@ public final class Registry extends OCI<ContainerRef> {
         return location;
     }
 
-    private void finalizeChunkedUpload(ContainerRef ref, String location, String digest) {
-        URI putUri =
-                createLocationWithDigest(resolveUploadLocation(ref, location).toString(), digest);
+    private void finalizeChunkedUpload(ContainerRef ref, URI location, String digest) {
+        URI putUri = createLocationWithDigest(location.toString(), digest);
         HttpClient.ResponseWrapper<String> putResponse = client.put(
                 putUri,
                 new byte[0],
@@ -2015,7 +2013,7 @@ public final class Registry extends OCI<ContainerRef> {
         }
     }
 
-    private URI resolveUploadLocation(ContainerRef ref, String location) {
+    private URI resolveUploadLocation(ContainerRef ref, URI requestUri, String location) {
         if (location == null || location.isBlank()) {
             throw new OrasException("Missing blob upload Location header");
         }
@@ -2023,8 +2021,9 @@ public final class Registry extends OCI<ContainerRef> {
         URI registryUri = URI.create("%s://%s".formatted(getScheme(), ref.getApiRegistry(this)));
         URI uploadUri;
         try {
-            URI locationUri = new URI(location);
-            uploadUri = locationUri.isAbsolute() ? locationUri : registryUri.resolve(locationUri);
+            // URI.resolve drops the final path segment for query-only references.
+            URI locationUri = new URI(location.startsWith("?") ? requestUri.getRawPath() + location : location);
+            uploadUri = requestUri.resolve(locationUri);
         } catch (URISyntaxException e) {
             throw new OrasException("Invalid blob upload Location: %s".formatted(location), e);
         }
