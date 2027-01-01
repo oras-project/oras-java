@@ -1654,7 +1654,7 @@ public final class Registry extends OCI<ContainerRef> {
             SupportedAlgorithm.fromDigest(digest);
         }
         String contentType = headers.get(Const.CONTENT_TYPE_HEADER.toLowerCase());
-        return Descriptor.of(digest, 0L, contentType).withRegistry(registry);
+        return Descriptor.of(digest, parseContentLength(headers), contentType).withRegistry(registry);
     }
 
     /**
@@ -1832,6 +1832,29 @@ public final class Registry extends OCI<ContainerRef> {
         }
         SupportedAlgorithm.fromDigest(digest);
         return digest;
+    }
+
+    /**
+     * Parse the advertised content length
+     * @param headers The response headers
+     * @return The content length or null if the registry did not advertise it
+     * @throws OrasException If the advertised length is not a valid non-negative number
+     */
+    private static @Nullable Long parseContentLength(Map<String, String> headers) {
+        String value = headers.get(Const.CONTENT_LENGTH_HEADER.toLowerCase());
+        if (value == null) {
+            LOG.debug("Content-Length header not found in response. Size is unknown.");
+            return null;
+        }
+        // Long.parseLong also accepts a sign, which is not valid in Content-Length
+        if (!value.matches("[0-9]+")) {
+            throw new OrasException("Invalid Content-Length header: %s".formatted(value));
+        }
+        try {
+            return Long.parseLong(value);
+        } catch (NumberFormatException e) {
+            throw new OrasException("Invalid Content-Length header: %s".formatted(value), e);
+        }
     }
 
     private void ensureDigest(ContainerRef ref, byte[] data) {

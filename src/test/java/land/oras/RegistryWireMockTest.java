@@ -40,6 +40,7 @@ import com.github.tomakehurst.wiremock.http.Fault;
 import com.github.tomakehurst.wiremock.junit5.WireMockRuntimeInfo;
 import com.github.tomakehurst.wiremock.junit5.WireMockTest;
 import com.github.tomakehurst.wiremock.stubbing.Scenario;
+import com.sun.net.httpserver.HttpServer;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Metrics;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -47,6 +48,8 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -78,6 +81,7 @@ import land.oras.utils.TlsUtils;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
 import org.apache.commons.compress.compressors.gzip.GzipCompressorOutputStream;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.Execution;
@@ -1514,6 +1518,78 @@ class RegistryWireMockTest {
         ContainerRef containerRef = ContainerRef.parse("%s/library/validate-digest".formatted(registryUrl));
         Descriptor descriptor = registry.probeDescriptor(containerRef);
         assertNotNull(descriptor, "Descriptor should not be null");
+    }
+
+    @Test
+    void shouldProbeDescriptorWithAdvertisedSize(WireMockRuntimeInfo wmRuntimeInfo) {
+        String digest = SupportedAlgorithm.SHA256.digest("manifest".getBytes());
+        Descriptor descriptor = probeWithContentLength(wmRuntimeInfo, "probe-size", digest, "1234");
+        assertEquals(1234L, descriptor.getSize());
+        assertEquals(digest, descriptor.getDigest());
+        assertEquals(Const.DEFAULT_MANIFEST_MEDIA_TYPE, descriptor.getMediaType());
+        wmRuntimeInfo
+                .getWireMock()
+                .verifyThat(0, WireMock.getRequestedFor(urlEqualTo("/v2/library/probe-size/manifests/latest")));
+    }
+
+    @Test
+    void shouldProbeDescriptorWithUnknownSizeWhenLengthIsMissing(WireMockRuntimeInfo wmRuntimeInfo) {
+        String digest = SupportedAlgorithm.SHA256.digest("manifest".getBytes());
+        Descriptor descriptor = probeWithContentLength(wmRuntimeInfo, "probe-no-size", digest, null);
+        assertNull(descriptor.getSize());
+        assertEquals(digest, descriptor.getDigest());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "-5, Invalid Content-Length header: -5",
+        "+5, Invalid Content-Length header: +5",
+        // Rejected by the JDK HTTP client
+        "abc, Unable to create HTTP request",
+        "99999999999999999999, Unable to create HTTP request"
+    })
+    void shouldFailToProbeDescriptorWhenLengthIsMalformed(String length, String message) throws Exception {
+        // WireMock refuses to send a malformed length
+        HttpServer server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server.createContext("/", exchange -> {
+            exchange.getResponseHeaders().set(Const.CONTENT_LENGTH_HEADER, length);
+            exchange.sendResponseHeaders(200, -1);
+            exchange.close();
+        });
+        server.start();
+        try {
+            Registry registry = Registry.Builder.builder()
+                    .withAuthProvider(authProvider)
+                    .withInsecure(true)
+                    .build();
+            ContainerRef ref = ContainerRef.parse("localhost:%d/library/malformed"
+                    .formatted(server.getAddress().getPort()));
+            OrasException e = assertThrows(OrasException.class, () -> registry.probeDescriptor(ref));
+            assertEquals(message, e.getMessage());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    private Descriptor probeWithContentLength(
+            WireMockRuntimeInfo wmRuntimeInfo, String name, String digest, @Nullable String length) {
+        var response = aResponse()
+                .withStatus(200)
+                .withHeader(Const.CONTENT_TYPE_HEADER, Const.DEFAULT_MANIFEST_MEDIA_TYPE)
+                .withHeader(Const.DOCKER_CONTENT_DIGEST_HEADER, digest);
+        if (length != null) {
+            response.withHeader(Const.CONTENT_LENGTH_HEADER, length);
+        }
+        wmRuntimeInfo
+                .getWireMock()
+                .register(head(urlEqualTo("/v2/library/%s/manifests/latest".formatted(name)))
+                        .willReturn(response));
+        Registry registry = Registry.Builder.builder()
+                .withAuthProvider(authProvider)
+                .withInsecure(true)
+                .build();
+        String registryUrl = wmRuntimeInfo.getHttpBaseUrl().replace("http://", "");
+        return registry.probeDescriptor(ContainerRef.parse("%s/library/%s".formatted(registryUrl, name)));
     }
 
     @Test
