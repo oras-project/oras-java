@@ -80,6 +80,11 @@ public final class Const {
     public static final String JSON_PROPERTY_SIZE = "size";
 
     /**
+     * JSON property for urls
+     */
+    public static final String JSON_PROPERTY_URLS = "urls";
+
+    /**
      * JSON property for annotations
      */
     public static final String JSON_PROPERTY_ANNOTATIONS = "annotations";
