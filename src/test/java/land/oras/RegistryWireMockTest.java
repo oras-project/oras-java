@@ -2770,6 +2770,34 @@ class RegistryWireMockTest {
         assertTrue(referrers.getManifests().isEmpty());
     }
 
+    @ParameterizedTest
+    @ValueSource(ints = {403, 500})
+    void shouldPropagateReferrersFallbackTagError(int status, WireMockRuntimeInfo wmRuntimeInfo) {
+
+        String digest = "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";
+        String referrersPath = "/v2/library/artifact-text/referrers/" + digest;
+        String fallbackTagPath = "/v2/library/artifact-text/manifests/"
+                + "sha256-44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";
+
+        WireMock wireMock = wmRuntimeInfo.getWireMock();
+        wireMock.register(WireMock.get(WireMock.urlPathEqualTo(referrersPath)).willReturn(WireMock.notFound()));
+        wireMock.register(WireMock.get(WireMock.urlPathEqualTo(fallbackTagPath))
+                .willReturn(WireMock.aResponse().withStatus(status)));
+
+        Registry registry = Registry.Builder.builder()
+                .withAuthProvider(authProvider)
+                .withInsecure(true)
+                .withMaxRetries(1)
+                .build();
+
+        ContainerRef ref = ContainerRef.parse("%s/library/artifact-text"
+                        .formatted(wmRuntimeInfo.getHttpBaseUrl().replace("http://", "")))
+                .withDigest(digest);
+
+        OrasException exception = assertThrows(OrasException.class, () -> registry.getReferrers(ref, null));
+        assertEquals(status, exception.getStatusCode());
+    }
+
     @Test
     void shouldCreateReferrersTagWhenPushingManifestWithSubjectWithoutReferrersApi(WireMockRuntimeInfo wmRuntimeInfo) {
 
