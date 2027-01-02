@@ -26,17 +26,21 @@ import java.nio.file.Path;
 import land.oras.utils.Const;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class LayoutMediaTypeTest {
-    @Test
-    void shouldKeepOciDefaultsForUnrecognizedMediaTypes(@TempDir Path path) {
+    @ParameterizedTest
+    @ValueSource(strings = {"", "\"mediaType\":\"application/example\","})
+    void shouldKeepOciDefaultsForMissingOrUnrecognizedMediaTypes(String mediaTypeField, @TempDir Path path) {
         OCILayout layout = OCILayout.Builder.builder().defaults(path).build();
         LayoutRef root = LayoutRef.parse(path.toString());
-        Manifest manifest = Manifest.fromJson(
-                Manifest.empty().toJson().replace(Const.DEFAULT_MANIFEST_MEDIA_TYPE, "application/example"));
+        Manifest manifest =
+                Manifest.fromJson("""
+                {"schemaVersion":2,%s"config":%s,"layers":[]}""".formatted(mediaTypeField, Config.empty().toJson()));
         layout.pushManifest(root.withTag("image"), manifest);
         layout.pushIndex(root.withTag("list"), Index.fromJson("""
-                {"schemaVersion":2,"manifests":[]}"""));
+                {"schemaVersion":2,%s"manifests":[]}""".formatted(mediaTypeField)));
 
         assertEquals(
                 Const.DEFAULT_MANIFEST_MEDIA_TYPE,
