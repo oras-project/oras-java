@@ -857,12 +857,11 @@ public final class Registry extends OCI<ContainerRef> {
             return copyForNewTransport(ref.getRegistry(), false).pushManifest(ref, manifest);
         }
         URI uri = URI.create("%s://%s".formatted(getScheme(), ref.getManifestsPath(this)));
-        byte[] manifestData = manifest.getJson() != null
-                ? manifest.getJson().getBytes()
-                : manifest.toJson().getBytes();
+        String manifestJson = manifest.getJson() != null ? manifest.getJson() : manifest.toJson();
+        byte[] manifestData = manifestJson.getBytes(StandardCharsets.UTF_8);
         String mediaType =
                 manifest.getMediaType() != null ? manifest.getMediaType() : Const.DEFAULT_MANIFEST_MEDIA_TYPE;
-        LOG.debug("Manifest data to push: {}", new String(manifestData, StandardCharsets.UTF_8));
+        LOG.debug("Manifest data to push: {}", manifestJson);
         HttpClient.ResponseWrapper<String> response = client.put(
                 uri, manifestData, Map.of(Const.CONTENT_TYPE_HEADER, mediaType), Scopes.of(ref), authProvider);
         logResponse(response);

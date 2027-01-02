@@ -231,7 +231,11 @@ public final class OCILayout extends OCI<LayoutRef> {
         String manifestDigest = layoutRef.getAlgorithm().digest(manifestData);
 
         ManifestDescriptor manifestDescriptor = ManifestDescriptor.of(
-                        Const.DEFAULT_MANIFEST_MEDIA_TYPE, manifestDigest, manifestData.length)
+                        manifest.getMediaType() != null && isManifestMediaType(manifest.getMediaType())
+                                ? manifest.getMediaType()
+                                : Const.DEFAULT_MANIFEST_MEDIA_TYPE,
+                        manifestDigest,
+                        manifestData.length)
                 .withAnnotations(manifest.getAnnotations().isEmpty() ? null : manifest.getAnnotations())
                 .withArtifactType(manifest.getArtifactType().getMediaType());
         if (layoutRef.getTag() != null && !layoutRef.isValidDigest()) {
@@ -265,7 +269,11 @@ public final class OCILayout extends OCI<LayoutRef> {
         String indexDigest = layoutRef.getAlgorithm().digest(indexData);
 
         ManifestDescriptor indexDescriptor = ManifestDescriptor.of(
-                        Const.DEFAULT_INDEX_MEDIA_TYPE, indexDigest, indexData.length)
+                        index.getMediaType() != null && isIndexMediaType(index.getMediaType())
+                                ? index.getMediaType()
+                                : Const.DEFAULT_INDEX_MEDIA_TYPE,
+                        indexDigest,
+                        indexData.length)
                 .withAnnotations(
                         index.getAnnotations() == null || index.getAnnotations().isEmpty()
                                 ? null
